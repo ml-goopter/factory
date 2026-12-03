@@ -4,6 +4,7 @@ import {
   mkdir,
   mkdtemp,
   readFile,
+  realpath,
   rm,
   unlink,
   writeFile,
@@ -18,6 +19,7 @@ import type {
   Finding,
   ImplementationResponse,
   PipelineRequest,
+  RepoProfile,
   ReviewAgentOutput,
 } from '../src/contracts.js';
 import {git} from '../src/git.js';
@@ -47,18 +49,18 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-async function setup(): Promise<{repo: string; home: string}> {
-  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+const DEFAULT_PROFILE: RepoProfile = {
+  checks: [{name: 'no-bad', command: STATIC_COMMAND, fix: 'true'}],
+};
+
+async function setup(
+  profile: RepoProfile | null = DEFAULT_PROFILE,
+): Promise<{repo: string; home: string}> {
+  const files: Record<string, string> = {'README.md': '# Readme\n'};
+  if (profile) files['.factory.json'] = JSON.stringify(profile);
+  const repo = await makeTempRepo(files);
   const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
   cleanup.push(repo, home);
-  await mkdir(path.join(home, 'repos'));
-  await writeFile(
-    path.join(home, 'repos', 'target.json'),
-    JSON.stringify({
-      repo,
-      checks: [{name: 'no-bad', command: STATIC_COMMAND, fix: 'true'}],
-    }),
-  );
   return {repo, home};
 }
 
@@ -580,15 +582,10 @@ void test('a thrown agent error ends the run as error with state saved', async (
 });
 
 void test('a failing setup command ends the run as error', async () => {
-  const {repo, home} = await setup();
-  await writeFile(
-    path.join(home, 'repos', 'target.json'),
-    JSON.stringify({
-      repo,
-      setup: ['exit 3'],
-      checks: [{name: 'no-bad', command: STATIC_COMMAND}],
-    }),
-  );
+  const {repo, home} = await setup({
+    setup: ['exit 3'],
+    checks: [{name: 'no-bad', command: STATIC_COMMAND}],
+  });
   const fake = fakeQuery(() => implemented());
   const response = await runPipeline(request(repo), {
     queryFn: fake,
@@ -845,13 +842,71 @@ void test('an unknown base ref ends the run before any work', async () => {
   assert.equal(branches.trim(), '');
 });
 
+void test('a run with checks [] goes from implementation to review and is approved', async () => {
+  const {repo, home} = await setup({checks: []});
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(fake.calls.length, 2);
+  assert.ok(!isReview(fake.calls[0]));
+  assert.ok(isReview(fake.calls[1]));
+  const staticCheck = response.rounds[0].staticCheck;
+  assert.deepEqual(staticCheck?.request.checks, []);
+  assert.equal(staticCheck?.response.passed, true);
+  assert.ok(response.commit);
+});
+
+void test('a run with no .factory.json ends with the not-found error at setup', async () => {
+  const {repo, home} = await setup(null);
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    `No repo profile: ${path.join(repo, '.factory.json')} not found`,
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+});
+
+void test('a repo.path that is a subfolder ends with the root error at setup', async () => {
+  const {repo, home} = await setup();
+  const sub = path.join(repo, 'sub');
+  await mkdir(sub);
+  await writeFile(
+    path.join(sub, '.factory.json'),
+    JSON.stringify({checks: []}),
+  );
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), repo: {path: sub, baseRef: 'main'}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    `repo.path must be the repository root (${await realpath(repo)})`,
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+});
+
 void test('check commands see the base commit as FACTORY_BASE_REF', async () => {
   const {repo, home} = await setup();
   const seen = path.join(home, 'base-ref.txt');
   await writeFile(
-    path.join(home, 'repos', 'target.json'),
+    path.join(repo, '.factory.json'),
     JSON.stringify({
-      repo,
       checks: [
         {name: 'base', command: `printf %s "$FACTORY_BASE_REF" > '${seen}'`},
       ],

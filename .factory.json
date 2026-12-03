@@ -1,5 +1,4 @@
 {
-  "repo": "/Users/goopterdev/Src/factory",
   "setup": ["npm ci"],
   "checks": [
     {"name": "typecheck", "command": "npx tsc --noEmit"},

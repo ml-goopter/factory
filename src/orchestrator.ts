@@ -15,7 +15,11 @@ import {
   staticCheckStep,
 } from './orchestrator-steps.js';
 import type {Ending, StepContext} from './orchestrator-steps.js';
-import {loadRepoProfile, resolveChecks} from './repo-profiles.js';
+import {
+  loadRepoProfile,
+  requireRepoRoot,
+  resolveChecks,
+} from './repo-profiles.js';
 import {
   isRunId,
   loadResponse,
@@ -36,22 +40,15 @@ function runsDir(deps: PipelineDeps): string {
   return path.resolve(deps.factoryHome, 'runs');
 }
 
-function reposDir(deps: PipelineDeps): string {
-  return path.resolve(deps.factoryHome, 'repos');
-}
-
 function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-async function prepare(
-  state: RunState,
-  deps: PipelineDeps,
-): Promise<string | undefined> {
+async function prepare(state: RunState): Promise<string | undefined> {
   const {task, repo} = state.request;
   try {
-    const profile = await loadRepoProfile(reposDir(deps), repo.path);
-    resolveChecks(task, profile);
+    await requireRepoRoot(repo.path);
+    const profile = await loadRepoProfile(repo.path);
     state.baseCommit = await resolveCommit(repo.path, repo.baseRef);
     const branch = branchName(task);
     if (await branchExists(repo.path, branch)) {
@@ -95,7 +92,7 @@ export async function runPipeline(
     spentUsd: 0,
     ledger: emptyLedger(),
   };
-  const problem = await prepare(state, deps);
+  const problem = await prepare(state);
   if (problem !== undefined) {
     state.error = problem;
     const response = buildResponse(state, {outcome: 'error'});
@@ -159,7 +156,8 @@ export async function continueRun(
   let ending: Ending | undefined;
   try {
     const {task, repo} = state.request;
-    const profile = await loadRepoProfile(reposDir(deps), repo.path);
+    await requireRepoRoot(repo.path);
+    const profile = await loadRepoProfile(repo.path);
     ctx.checks = resolveChecks(task, profile);
     while (!ending) {
       ending = await advance(ctx);

@@ -1,21 +1,32 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {after, before, test} from 'node:test';
-import {z} from 'zod';
+import {after, test} from 'node:test';
 
 import type {RepoProfile, Task} from '../src/contracts.js';
-import {loadRepoProfile, resolveChecks} from '../src/repo-profiles.js';
+import {
+  loadRepoProfile,
+  PROFILE_FILE,
+  profilePath,
+  requireRepoRoot,
+  resolveChecks,
+} from '../src/repo-profiles.js';
+import {makeTempRepo} from './helpers/temp-repo.js';
 
 const cleanup: string[] = [];
-let reposDir: string;
-let alphaRepo: string;
 
-const alphaProfile = (repo: string): RepoProfile => ({
-  repo,
-  setup: ['npm ci'],
-  checks: [{name: 'typecheck', command: 'npx tsc --noEmit'}],
+after(async () => {
+  for (const dir of cleanup) {
+    await rm(dir, {recursive: true, force: true});
+  }
 });
 
 async function tempDir(): Promise<string> {
@@ -24,63 +35,62 @@ async function tempDir(): Promise<string> {
   return dir;
 }
 
-before(async () => {
-  reposDir = await tempDir();
-  alphaRepo = await tempDir();
-  await writeFile(
-    path.join(reposDir, 'alpha.json'),
-    JSON.stringify(alphaProfile(alphaRepo)),
-  );
-  await writeFile(
-    path.join(reposDir, 'beta.json'),
-    JSON.stringify({
-      repo: '/somewhere/else/beta',
-      checks: [{name: 'lint', command: 'npx gts lint'}],
-    }),
-  );
-  await writeFile(path.join(reposDir, 'notes.txt'), 'not a profile');
+const sample: RepoProfile = {
+  setup: ['npm ci'],
+  checks: [{name: 'typecheck', command: 'npx tsc --noEmit'}],
+};
+
+void test('profilePath joins the repo path and .factory.json', () => {
+  assert.equal(PROFILE_FILE, '.factory.json');
+  assert.equal(profilePath('/repo'), path.join('/repo', '.factory.json'));
 });
 
-after(async () => {
-  for (const dir of cleanup) {
-    await rm(dir, {recursive: true, force: true});
-  }
+void test('loadRepoProfile reads .factory.json from the repo root', async () => {
+  const repo = await makeTempRepo({[PROFILE_FILE]: JSON.stringify(sample)});
+  cleanup.push(repo);
+  assert.deepEqual(await loadRepoProfile(repo), sample);
 });
 
-void test('loadRepoProfile matches an exact absolute path', async () => {
-  const profile = await loadRepoProfile(reposDir, alphaRepo);
-  assert.deepEqual(profile, alphaProfile(alphaRepo));
-});
-
-void test('loadRepoProfile matches a path with a trailing slash', async () => {
-  const profile = await loadRepoProfile(reposDir, alphaRepo + '/');
-  assert.equal(profile.repo, alphaRepo);
-});
-
-void test('loadRepoProfile matches a path relative to cwd', async () => {
-  const relative = path.relative(process.cwd(), alphaRepo);
-  assert.ok(!path.isAbsolute(relative));
-  const profile = await loadRepoProfile(reposDir, relative);
-  assert.equal(profile.repo, alphaRepo);
-});
-
-void test('loadRepoProfile throws for an unknown path', async () => {
-  await assert.rejects(loadRepoProfile(reposDir, '/no/such/repo/'), {
-    message: 'No repo profile for /no/such/repo',
-  });
-});
-
-void test('loadRepoProfile throws a zod error for an invalid profile', async () => {
+void test('loadRepoProfile accepts an empty checks list', async () => {
   const dir = await tempDir();
-  await writeFile(
-    path.join(dir, 'good.json'),
-    JSON.stringify(alphaProfile(alphaRepo)),
+  await writeFile(profilePath(dir), JSON.stringify({checks: []}));
+  assert.deepEqual(await loadRepoProfile(dir), {checks: []});
+});
+
+void test('loadRepoProfile reports a missing file', async () => {
+  const dir = await tempDir();
+  await assert.rejects(loadRepoProfile(dir), {
+    message: `No repo profile: ${profilePath(dir)} not found`,
+  });
+  await assert.rejects(
+    loadRepoProfile(dir),
+    /No repo profile: .*\.factory\.json not found/,
   );
-  await writeFile(
-    path.join(dir, 'bad.json'),
-    JSON.stringify({repo: '/repo/without/checks'}),
-  );
-  await assert.rejects(loadRepoProfile(dir, alphaRepo), z.ZodError);
+});
+
+void test('loadRepoProfile reports invalid JSON and schema errors', async () => {
+  const dir = await tempDir();
+  const file = profilePath(dir);
+  await writeFile(file, '{not json');
+  await assert.rejects(loadRepoProfile(dir), (error: Error) => {
+    assert.match(error.message, /^Invalid repo profile /);
+    assert.ok(error.message.startsWith(`Invalid repo profile ${file}: `));
+    return true;
+  });
+  await writeFile(file, JSON.stringify({repo: dir, checks: []}));
+  await assert.rejects(loadRepoProfile(dir), (error: Error) => {
+    assert.match(error.message, /^Invalid repo profile /);
+    assert.match(error.message, /repo/);
+    return true;
+  });
+  await writeFile(file, JSON.stringify({setup: 'npm ci'}));
+  await assert.rejects(loadRepoProfile(dir), (error: Error) => {
+    assert.match(error.message, /^Invalid repo profile /);
+    assert.match(error.message, /setup: /);
+    assert.match(error.message, /checks: /);
+    assert.match(error.message, /; /);
+    return true;
+  });
 });
 
 const baseTask: Task = {
@@ -92,7 +102,6 @@ const baseTask: Task = {
 };
 
 const profile: RepoProfile = {
-  repo: '/repo',
   checks: [{name: 'lint', command: 'npx gts lint'}],
 };
 
@@ -112,9 +121,35 @@ void test('resolveChecks falls back to profile checks', () => {
   );
 });
 
-void test('resolveChecks throws when no checks exist', () => {
-  assert.throws(
-    () => resolveChecks({...baseTask, checks: []}, {...profile, checks: []}),
-    {message: 'Repo /repo has no static checks'},
+void test('resolveChecks returns [] for an empty profile', () => {
+  assert.deepEqual(resolveChecks(baseTask, {checks: []}), []);
+  assert.deepEqual(resolveChecks({...baseTask, checks: []}, {checks: []}), []);
+});
+
+void test('requireRepoRoot accepts the root and a symlink to it', async () => {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  await requireRepoRoot(repo);
+  const links = await tempDir();
+  const link = path.join(links, 'link');
+  await symlink(repo, link);
+  await requireRepoRoot(link);
+});
+
+void test('requireRepoRoot refuses a subfolder', async () => {
+  const repo = await makeTempRepo({'sub/file.txt': 'x\n'});
+  cleanup.push(repo);
+  const root = await realpath(repo);
+  await assert.rejects(requireRepoRoot(path.join(repo, 'sub')), {
+    message: `repo.path must be the repository root (${root})`,
+  });
+});
+
+void test('requireRepoRoot throws the git error for a non-repo path', async () => {
+  const dir = await tempDir();
+  await mkdir(path.join(dir, 'plain'));
+  await assert.rejects(
+    requireRepoRoot(path.join(dir, 'plain')),
+    /git rev-parse --show-toplevel failed/,
   );
 });

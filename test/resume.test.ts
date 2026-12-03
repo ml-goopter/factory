@@ -23,17 +23,14 @@ after(async () => {
 });
 
 async function setup(): Promise<{repo: string; home: string}> {
-  const repo = await makeTempRepo({'README.md': '# Readme\n'});
-  const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
-  cleanup.push(repo, home);
-  await mkdir(path.join(home, 'repos'));
-  await writeFile(
-    path.join(home, 'repos', 'target.json'),
-    JSON.stringify({
-      repo,
+  const repo = await makeTempRepo({
+    'README.md': '# Readme\n',
+    '.factory.json': JSON.stringify({
       checks: [{name: 'no-bad', command: 'test ! -f bad.txt', fix: 'true'}],
     }),
-  );
+  });
+  const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
+  cleanup.push(repo, home);
   return {repo, home};
 }
 
@@ -115,6 +112,50 @@ void test('resumes a run that failed in review and approves it', async () => {
   assert.equal(response.rounds.length, 1);
   assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
   assert.ok(response.commit);
+});
+
+void test('resume rereads .factory.json and reports it missing as the run error', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const profile = path.join(repo, '.factory.json');
+  await rm(profile);
+  const working = workingFake();
+  const missing = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(missing.outcome, 'error');
+  assert.equal(missing.error, `No repo profile: ${profile} not found`);
+  assert.equal(working.calls.length, 0);
+  const runsDir = path.join(home, 'runs');
+  assert.equal((await loadState(runsDir, failed.runId)).step, 'review');
+  assert.equal(
+    (await loadResponse(runsDir, failed.runId)).error,
+    `No repo profile: ${profile} not found`,
+  );
+  await writeFile(profile, JSON.stringify({repo, checks: []}));
+  const invalid = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(invalid.outcome, 'error');
+  assert.match(invalid.error ?? '', /^Invalid repo profile /);
+  assert.equal(working.calls.length, 0);
+  await writeFile(profile, JSON.stringify({checks: []}));
+  const approved = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(approved.outcome, 'approved');
 });
 
 void test('resuming a finished run returns its saved response', async () => {

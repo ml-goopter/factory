@@ -318,7 +318,6 @@ export type RunState = z.infer<typeof RunStateSchema>;
 
 export const RepoProfileSchema = z
   .object({
-    repo: z.string(),
     setup: z.array(z.string()).optional(),
     checks: z.array(StaticCheckSchema),
   })

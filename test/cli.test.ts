@@ -39,7 +39,6 @@ after(async () => {
 async function makeHome(): Promise<string> {
   const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
   cleanup.push(home);
-  await mkdir(path.join(home, 'repos'));
   return home;
 }
 
@@ -87,13 +86,12 @@ void test('prints usage and returns 2 for an unknown command', async () => {
 });
 
 void test('runs a request file and prints the approved response', async () => {
-  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  const repo = await makeTempRepo({
+    'README.md': '# Readme\n',
+    '.factory.json': JSON.stringify({checks: [{name: 'ok', command: 'true'}]}),
+  });
   cleanup.push(repo);
   const home = await makeHome();
-  await writeFile(
-    path.join(home, 'repos', 'target.json'),
-    JSON.stringify({repo, checks: [{name: 'ok', command: 'true'}]}),
-  );
   const requestFile = path.join(home, 'request.json');
   await writeFile(
     requestFile,
@@ -197,21 +195,19 @@ async function exists(file: string): Promise<boolean> {
 async function makeTarget(
   command: string,
 ): Promise<{repo: string; home: string}> {
-  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  const repo = await makeTempRepo({
+    'README.md': '# Readme\n',
+    '.factory.json': JSON.stringify({checks: [{name: 'ok', command}]}),
+  });
   cleanup.push(repo);
   const home = await makeHome();
-  await writeCheck(home, repo, command);
   return {repo, home};
 }
 
-async function writeCheck(
-  home: string,
-  repo: string,
-  command: string,
-): Promise<void> {
+async function writeCheck(repo: string, command: string): Promise<void> {
   await writeFile(
-    path.join(home, 'repos', 'target.json'),
-    JSON.stringify({repo, checks: [{name: 'ok', command}]}),
+    path.join(repo, '.factory.json'),
+    JSON.stringify({checks: [{name: 'ok', command}]}),
   );
 }
 
@@ -493,7 +489,7 @@ void test('SIGTERM stops the run, its checks and its lock', async () => {
   const {repo, home} = await makeTarget('true');
   const slowScript = path.join(home, 'slow.sh');
   await writeFile(slowScript, 'sleep 31.7\ntrue\n');
-  await writeCheck(home, repo, `sh ${slowScript}`);
+  await writeCheck(repo, `sh ${slowScript}`);
   const requestFile = await writeRequest(home, repo);
   const helper = fileURLToPath(
     new URL('./helpers/cli-with-fake.js', import.meta.url),
@@ -553,7 +549,7 @@ void test('SIGTERM stops the run, its checks and its lock', async () => {
     await findCheck();
     for (const group of checkGroups) killGroup(group);
   }
-  await writeCheck(home, repo, 'true');
+  await writeCheck(repo, 'true');
   const {out, stdout} = capture();
   const code = await main(['resume', RUN_ID], {
     queryFn: approving(),

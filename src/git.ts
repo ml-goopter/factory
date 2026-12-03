@@ -37,6 +37,10 @@ export function git(cwd: string, args: string[]): Promise<string> {
   });
 }
 
+export async function repoRoot(dir: string): Promise<string> {
+  return (await git(dir, ['rev-parse', '--show-toplevel'])).trim();
+}
+
 export async function branchExists(
   repoPath: string,
   branch: string,
