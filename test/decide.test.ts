@@ -129,6 +129,26 @@ void test('nits never enter open', () => {
   );
 });
 
+void test('a conflicting duplicate priorStatus keeps the finding open', () => {
+  const first = applyReview(emptyLedger(), {
+    findings: [finding('a'), finding('b')],
+    priorStatus: [],
+  });
+  const second = applyReview(first.ledger, {
+    findings: [],
+    priorStatus: [
+      {findingId: 'F1', status: 'resolved'},
+      {findingId: 'F1', status: 'unresolved'},
+      {findingId: 'F2', status: 'unresolved'},
+      {findingId: 'F2', status: 'withdrawn'},
+    ],
+  });
+  assert.deepEqual(
+    second.ledger.open.map(f => f.id),
+    ['F1', 'F2'],
+  );
+});
+
 void test('a priorStatus for an unknown id is ignored', () => {
   const first = applyReview(emptyLedger(), {
     findings: [finding('a')],

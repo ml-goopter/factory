@@ -291,6 +291,7 @@ export const FindingLedgerSchema = z
     nextId: z.number(),
   })
   .strict();
+export type FindingLedger = z.infer<typeof FindingLedgerSchema>;
 
 export const RunStateSchema = z
   .object({

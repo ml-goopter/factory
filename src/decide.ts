@@ -1,16 +1,11 @@
 import type {
   Finding,
+  FindingLedger,
   ImplementationResponse,
   PipelineOutcome,
   ReviewAgentOutput,
   ReviewResponse,
 } from './contracts.js';
-
-export interface FindingLedger {
-  open: Finding[];
-  nits: Finding[];
-  nextId: number;
-}
 
 export function emptyLedger(): FindingLedger {
   return {open: [], nits: [], nextId: 1};
@@ -20,10 +15,16 @@ export function applyReview(
   ledger: FindingLedger,
   output: ReviewAgentOutput,
 ): {ledger: FindingLedger; response: ReviewResponse} {
+  const unresolved = new Set(
+    output.priorStatus
+      .filter(s => s.status === 'unresolved')
+      .map(s => s.findingId),
+  );
   const closed = new Set(
     output.priorStatus
       .filter(s => s.status === 'resolved' || s.status === 'withdrawn')
-      .map(s => s.findingId),
+      .map(s => s.findingId)
+      .filter(id => !unresolved.has(id)),
   );
   let nextId = ledger.nextId;
   const findings: Finding[] = output.findings.map(f => ({
