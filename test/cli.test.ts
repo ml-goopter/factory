@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
-import {execFile} from 'node:child_process';
-import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
+import {execFile, spawn} from 'node:child_process';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
@@ -11,12 +19,15 @@ import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
 
 import {main} from '../src/cli.js';
 import {PipelineResponseSchema} from '../src/contracts.js';
+import {emptyLedger} from '../src/decide.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
+import {acquireRunLock, releaseRunLockSync} from '../src/run-lock.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
-const USAGE = 'Usage: factory run <requestFile> | factory resume <runId>';
+const USAGE =
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory serve-mcp';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -154,6 +165,10 @@ void test('returns 1 and says not found when resuming an unknown run', async () 
   });
   assert.equal(code, 1);
   assert.match(out.join(''), /^Error: .*not found/);
+  assert.equal(
+    await exists(path.join(home, 'runs', '20261203T120000-abcdef')),
+    false,
+  );
 });
 
 void test('runs main when started through a symlink, as npm bin does', async () => {
@@ -168,4 +183,335 @@ void test('runs main when started through a symlink, as npm bin does', async () 
   );
   assert.equal(result.code, 2);
   assert.equal(result.stdout, `${USAGE}\n`);
+});
+
+const run = promisify(execFile);
+
+async function exists(file: string): Promise<boolean> {
+  return access(file).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function makeTarget(
+  command: string,
+): Promise<{repo: string; home: string}> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  const home = await makeHome();
+  await writeCheck(home, repo, command);
+  return {repo, home};
+}
+
+async function writeCheck(
+  home: string,
+  repo: string,
+  command: string,
+): Promise<void> {
+  await writeFile(
+    path.join(home, 'repos', 'target.json'),
+    JSON.stringify({repo, checks: [{name: 'ok', command}]}),
+  );
+}
+
+async function writeRequest(home: string, repoPath: string): Promise<string> {
+  const requestFile = path.join(home, 'request.json');
+  await writeFile(
+    requestFile,
+    JSON.stringify({
+      task: {
+        id: 'greet',
+        title: 'Add greeting',
+        goal: 'Write a greeting file',
+        acceptanceCriteria: ['hello.txt exists'],
+        scope: {include: ['**']},
+      },
+      repo: {path: repoPath, baseRef: 'main'},
+      limits: {maxRounds: 1},
+    }),
+  );
+  return requestFile;
+}
+
+function approving() {
+  return fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {findings: [], priorStatus: []},
+      } as Partial<SDKResultMessage>;
+    }
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return {
+      session_id: 'impl-sess',
+      structured_output: {
+        status: 'complete',
+        summary: 'done',
+        responses: [],
+        testsRun: [],
+        blockers: [],
+      },
+    } as Partial<SDKResultMessage>;
+  });
+}
+
+const RUN_ID = '20261203T120000-a1b2c3';
+
+void test('run with --run-id uses that id and writes request.json', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  const {out, stdout} = capture();
+  const code = await main(['run', requestFile, '--run-id', RUN_ID], {
+    queryFn: approving(),
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 0);
+  const response = PipelineResponseSchema.parse(JSON.parse(out.join('')));
+  assert.equal(response.runId, RUN_ID);
+  const saved = JSON.parse(
+    await readFile(path.join(home, 'runs', RUN_ID, 'request.json'), 'utf8'),
+  );
+  assert.equal(saved.task.id, 'greet');
+  assert.equal(await exists(path.join(home, 'runs', RUN_ID, 'pid')), false);
+});
+
+void test('run refuses a relative repo.path', async () => {
+  const home = await makeHome();
+  const requestFile = await writeRequest(home, 'some/repo');
+  const {out, stdout} = capture();
+  const code = await main(['run', requestFile, '--run-id', RUN_ID], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), 'Error: repo.path must be absolute\n');
+  assert.equal(await exists(path.join(home, 'runs')), false);
+});
+
+void test('run refuses an existing run id', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  await mkdir(path.join(home, 'runs', RUN_ID), {recursive: true});
+  await writeFile(path.join(home, 'runs', RUN_ID, 'state.json'), '{}');
+  const {out, stdout} = capture();
+  const code = await main(['run', requestFile, '--run-id', RUN_ID], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), `Error: Run ${RUN_ID} already exists\n`);
+  assert.equal(
+    await exists(path.join(home, 'runs', RUN_ID, 'request.json')),
+    false,
+  );
+});
+
+void test('run refuses an invalid --run-id', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  const {out, stdout} = capture();
+  const code = await main(['run', requestFile, '--run-id', '../x'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.match(out.join(''), /^Error: /);
+  assert.equal(await exists(path.join(home, 'runs')), false);
+});
+
+void test('run refuses while the run lock is live', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  const runsDir = path.join(home, 'runs');
+  await acquireRunLock(runsDir, RUN_ID);
+  try {
+    const {out, stdout} = capture();
+    const code = await main(['run', requestFile, '--run-id', RUN_ID], {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+    });
+    assert.equal(code, 1);
+    assert.equal(out.join(''), `Error: Run ${RUN_ID} is already running\n`);
+    assert.equal(await exists(path.join(runsDir, RUN_ID, 'pid')), true);
+    assert.equal(neverCalled.calls.length, 0);
+  } finally {
+    releaseRunLockSync(runsDir, RUN_ID);
+  }
+});
+
+void test('serve-mcp prints usage and returns 2 for now', async () => {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const code = await main(['serve-mcp'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 2);
+  assert.equal(out.join(''), `${USAGE}\n`);
+});
+
+void test('resume archives the previous response', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  const budget = fakeQuery(() => ({
+    subtype: 'error_max_budget_usd',
+    is_error: true,
+    errors: ['budget exhausted'],
+    session_id: 'impl-sess',
+    total_cost_usd: 1,
+  }));
+  const first = capture();
+  assert.equal(
+    await main(['run', requestFile, '--run-id', RUN_ID], {
+      queryFn: budget,
+      factoryHome: home,
+      stdout: first.stdout,
+    }),
+    1,
+  );
+  const runFolder = path.join(home, 'runs', RUN_ID);
+  const before = JSON.parse(
+    await readFile(path.join(runFolder, 'response.json'), 'utf8'),
+  );
+  assert.equal(before.outcome, 'budget_exceeded');
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID], {
+    queryFn: approving(),
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 0, out.join(''));
+  const archived = JSON.parse(
+    await readFile(path.join(runFolder, 'history', 'response-1.json'), 'utf8'),
+  );
+  assert.equal(archived.outcome, 'budget_exceeded');
+  const after = JSON.parse(
+    await readFile(path.join(runFolder, 'response.json'), 'utf8'),
+  );
+  assert.equal(after.outcome, 'approved');
+  assert.equal(await exists(path.join(runFolder, 'pid')), false);
+});
+
+void test('resume refuses a relative repo.path in state.json', async () => {
+  const home = await makeHome();
+  const runFolder = path.join(home, 'runs', RUN_ID);
+  await mkdir(runFolder, {recursive: true});
+  await writeFile(
+    path.join(runFolder, 'state.json'),
+    JSON.stringify({
+      runId: RUN_ID,
+      request: {
+        task: {
+          id: 'greet',
+          title: 'Add greeting',
+          goal: 'Write a greeting file',
+          acceptanceCriteria: ['hello.txt exists'],
+          scope: {include: ['**']},
+        },
+        repo: {path: 'some/repo', baseRef: 'main'},
+        limits: {maxRounds: 1},
+      },
+      worktreePath: path.join(home, 'work', RUN_ID),
+      baseCommit: 'a'.repeat(40),
+      round: 1,
+      step: 'implementation',
+      rounds: [],
+      spentUsd: 0,
+      ledger: emptyLedger(),
+    }),
+  );
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), 'Error: repo.path must be absolute\n');
+  assert.equal(await exists(path.join(runFolder, 'pid')), false);
+});
+
+function killGroup(pid: number): void {
+  try {
+    process.kill(-pid, 'SIGKILL');
+  } catch {
+    return;
+  }
+}
+
+async function pgrep(pattern: string): Promise<boolean> {
+  return run('pgrep', ['-f', pattern]).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function waitFor(
+  check: () => Promise<boolean>,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (await check()) return true;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  return check();
+}
+
+void test('SIGTERM stops the run, its checks and its lock', async () => {
+  const {repo, home} = await makeTarget('sleep 31.7');
+  const requestFile = await writeRequest(home, repo);
+  const helper = fileURLToPath(
+    new URL('./helpers/cli-with-fake.js', import.meta.url),
+  );
+  const child = spawn(
+    process.execPath,
+    [helper, 'run', requestFile, '--run-id', RUN_ID],
+    {
+      detached: true,
+      stdio: 'ignore',
+      env: {...process.env, FACTORY_HOME: home},
+    },
+  );
+  const exited = new Promise<number | null>(resolve =>
+    child.on('exit', code => resolve(code)),
+  );
+  const runFolder = path.join(home, 'runs', RUN_ID);
+  try {
+    assert.ok(await waitFor(() => pgrep('sleep 31.7'), 10_000));
+    process.kill(-child.pid!, 'SIGTERM');
+    const code = await Promise.race([
+      exited,
+      new Promise<string>(resolve =>
+        setTimeout(() => resolve('timeout'), 3_000),
+      ),
+    ]);
+    assert.equal(code, 130);
+    assert.equal(await exists(path.join(runFolder, 'pid')), false);
+    assert.equal(await pgrep('sleep 31.7'), false);
+    const state = JSON.parse(
+      await readFile(path.join(runFolder, 'state.json'), 'utf8'),
+    );
+    assert.equal(state.step, 'static_check');
+  } finally {
+    killGroup(child.pid!);
+    await run('pkill', ['-f', 'sleep 31.7']).catch(() => undefined);
+  }
+  await writeCheck(home, repo, 'true');
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID], {
+    queryFn: approving(),
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 0, out.join(''));
+  const response = PipelineResponseSchema.parse(JSON.parse(out.join('')));
+  assert.equal(response.outcome, 'approved');
 });
