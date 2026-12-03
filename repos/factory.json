@@ -1,0 +1,8 @@
+{
+  "repo": "/Users/goopterdev/Src/factory",
+  "setup": ["npm ci"],
+  "checks": [
+    {"name": "typecheck", "command": "npx tsc --noEmit"},
+    {"name": "lint", "command": "npx gts lint", "fix": "npx gts fix"}
+  ]
+}
