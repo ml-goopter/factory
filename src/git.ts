@@ -5,16 +5,29 @@ import type {ChangeSet, Task} from './contracts.js';
 
 const MAX_BUFFER = 256 * 1024 * 1024;
 
+class GitError extends Error {
+  constructor(
+    message: string,
+    readonly exitCode: number | undefined,
+  ) {
+    super(message);
+  }
+}
+
 export function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile(
       'git',
-      args,
+      ['-c', 'core.hooksPath=/dev/null', ...args],
       {cwd, maxBuffer: MAX_BUFFER},
       (error, stdout, stderr) => {
         if (error) {
           const detail = stderr.trim() || error.message;
-          reject(new Error(`git ${args.join(' ')} failed: ${detail}`));
+          const exitCode =
+            typeof error.code === 'number' ? error.code : undefined;
+          reject(
+            new GitError(`git ${args.join(' ')} failed: ${detail}`, exitCode),
+          );
           return;
         }
         resolve(stdout);
@@ -52,8 +65,11 @@ export async function resolveCommit(
       `${ref}^{commit}`,
     ]);
     return sha.trim();
-  } catch {
-    throw new Error(`Base ref ${ref} not found`);
+  } catch (error) {
+    if (error instanceof GitError && error.exitCode === 1) {
+      throw new Error(`Base ref ${ref} not found`);
+    }
+    throw error;
   }
 }
 
@@ -135,14 +151,7 @@ export async function commitAll(
   message: string,
 ): Promise<string> {
   await git(worktreePath, ['add', '-A']);
-  await git(worktreePath, [
-    '-c',
-    'core.hooksPath=/dev/null',
-    'commit',
-    '--no-verify',
-    '-m',
-    message,
-  ]);
+  await git(worktreePath, ['commit', '--no-verify', '-m', message]);
   const sha = await git(worktreePath, ['rev-parse', 'HEAD']);
   return sha.trim();
 }

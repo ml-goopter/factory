@@ -153,6 +153,16 @@ void test('loadState rejects a state without a baseCommit', async () => {
   await assert.rejects(loadState(runsDir, 'old'), {name: 'ZodError'});
 });
 
+void test('loadState rejects an empty baseCommit', async () => {
+  const runsDir = await tempRunsDir();
+  await mkdir(path.join(runsDir, 'old'), {recursive: true});
+  await writeFile(
+    path.join(runsDir, 'old', 'state.json'),
+    JSON.stringify({...sampleState('old'), baseCommit: ''}),
+  );
+  await assert.rejects(loadState(runsDir, 'old'), {name: 'ZodError'});
+});
+
 void test('saveResponse writes response.json atomically', async () => {
   const runsDir = await tempRunsDir();
   const response: PipelineResponse = {

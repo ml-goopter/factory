@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {chmod, mkdir, rm, unlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, mkdtemp, rm, unlink, writeFile} from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
@@ -11,6 +12,7 @@ import {
   createWorktree,
   git,
   inScope,
+  resolveCommit,
 } from '../src/git.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
@@ -126,6 +128,8 @@ const HOOKS = [
   'prepare-commit-msg',
   'post-commit',
   'reference-transaction',
+  'post-index-change',
+  'post-checkout',
 ];
 
 async function installHooks(dir: string, markerDir: string): Promise<string[]> {
@@ -141,35 +145,72 @@ async function installHooks(dir: string, markerDir: string): Promise<string[]> {
   return markers;
 }
 
-void test('commitAll skips every git hook', async () => {
-  const {repo, worktree} = await setup();
-  const markers = await installHooks(path.join(repo, '.git', 'hooks'), repo);
+async function runFactoryGitCalls(repo: string): Promise<void> {
+  const worktree = `${repo}-wt`;
+  cleanup.push(worktree);
+  await createWorktree(repo, 'main', 'factory/t1', worktree);
   await makeChanges(worktree);
+  await collectChangeSet(worktree, 'main', {include: ['**']});
   const sha = await commitAll(worktree, 'Apply task');
   assert.match(sha, /^[0-9a-f]{40}$/);
+}
+
+void test('factory git calls skip every hook in .git/hooks', async () => {
+  const repo = await makeTempRepo({
+    'src/a.ts': 'export const a = 1;\n',
+    'README.md': '# Readme\n',
+  });
+  cleanup.push(repo);
+  const markers = await installHooks(path.join(repo, '.git', 'hooks'), repo);
+  await runFactoryGitCalls(repo);
   for (const marker of markers) {
     assert.equal(existsSync(marker), false, marker);
   }
 });
 
-void test('commitAll skips hooks in a tracked core.hooksPath folder', async () => {
-  const {repo, worktree} = await setup();
-  const markers = await installHooks(path.join(worktree, '.husky'), repo);
-  await git(worktree, ['add', '.husky']);
-  await git(worktree, [
-    '-c',
-    'core.hooksPath=/dev/null',
-    'commit',
-    '-m',
-    'Add hooks',
-  ]);
+void test('factory git calls skip hooks in a tracked core.hooksPath folder', async () => {
+  const repo = await makeTempRepo({
+    'src/a.ts': 'export const a = 1;\n',
+    'README.md': '# Readme\n',
+  });
+  cleanup.push(repo);
+  const markers = await installHooks(path.join(repo, '.husky'), repo);
+  await git(repo, ['add', '.husky']);
+  await git(repo, ['commit', '-m', 'Add hooks']);
   await git(repo, ['config', 'core.hooksPath', '.husky']);
-  await makeChanges(worktree);
-  const sha = await commitAll(worktree, 'Apply task');
-  assert.match(sha, /^[0-9a-f]{40}$/);
+  await runFactoryGitCalls(repo);
   for (const marker of markers) {
     assert.equal(existsSync(marker), false, marker);
   }
+});
+
+void test('resolveCommit returns the commit sha of a ref', async () => {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  const sha = await resolveCommit(repo, 'main');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+});
+
+void test('resolveCommit reports an unknown ref as not found', async () => {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  await assert.rejects(resolveCommit(repo, 'nope'), {
+    message: 'Base ref nope not found',
+  });
+});
+
+void test('resolveCommit propagates the error for a path outside a repo', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-norepo-'));
+  cleanup.push(dir);
+  await assert.rejects(resolveCommit(dir, 'main'), /not a git repository/i);
+});
+
+void test('resolveCommit propagates the error for a missing path', async () => {
+  const dir = path.join(os.tmpdir(), 'factory-missing-path-does-not-exist');
+  await assert.rejects(resolveCommit(dir, 'main'), (error: Error) => {
+    assert.doesNotMatch(error.message, /Base ref main not found/);
+    return true;
+  });
 });
 
 void test('branchExists detects existing branches', async () => {
