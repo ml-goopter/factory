@@ -195,6 +195,33 @@ void test('an out-of-scope change fails the step even when checks pass', async (
   assert.equal(response.passed, false);
 });
 
+void test('an out-of-scope change adds a failing scope outcome listing the files', async () => {
+  const worktree = await setup();
+  await writeFile(path.join(worktree, 'README.md'), '# Changed\n');
+  const response = await runStaticCheck(
+    request(worktree, [{name: 'ok', command: 'true'}], ['src/**']),
+  );
+  assert.deepEqual(response.outcomes.at(-1), {
+    name: 'scope',
+    command: 'scope check',
+    exitCode: 1,
+    outputTail: 'Files changed outside the task scope:\nREADME.md',
+    durationMs: 0,
+  });
+  assert.equal(response.outcomes.length, 2);
+});
+
+void test('an in-scope change adds no scope outcome', async () => {
+  const worktree = await setup();
+  const response = await runStaticCheck(
+    request(worktree, [{name: 'ok', command: 'true'}], ['src/**']),
+  );
+  assert.deepEqual(
+    response.outcomes.map(outcome => outcome.name),
+    ['ok'],
+  );
+});
+
 void test('runSetup stops at the first failing command', async () => {
   const worktree = await setup();
   const outcomes = await runSetup(worktree, ['true', 'exit 1', 'touch never']);

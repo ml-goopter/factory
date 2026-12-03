@@ -309,6 +309,38 @@ void test('retries a failed static check once within the round', async () => {
   assert.ok(round.review);
 });
 
+void test('an out-of-scope write is explained in the retry failedChecks', async () => {
+  const {repo, home} = await setup();
+  let impls = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    impls += 1;
+    const cwd = call.options!.cwd!;
+    if (impls === 1) {
+      await writeFile(path.join(cwd, 'README.md'), '# Changed\n');
+    } else {
+      await git(cwd, ['checkout', 'main', '--', 'README.md']);
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const req = request(repo);
+  req.task.scope = {include: ['hello.txt']};
+  const response = await runPipeline(req, {queryFn: fake, factoryHome: home});
+  assert.equal(response.outcome, 'approved');
+  const retry = response.rounds[0].staticRetry;
+  assert.ok(retry);
+  const scope = retry.implementation.request.failedChecks.find(
+    check => check.name === 'scope',
+  );
+  assert.ok(scope);
+  assert.equal(scope.exitCode, 1);
+  assert.match(scope.outputTail, /README\.md/);
+  assert.ok(
+    fake.calls.filter(call => !isReview(call))[1].prompt.includes('README.md'),
+  );
+});
+
 void test('a second static failure uses the round without review', async () => {
   const {repo, home} = await setup();
   const fake = fakeQuery(async call => {

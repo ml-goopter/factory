@@ -133,9 +133,18 @@ export async function runStaticCheck(
         ),
       );
     }
-    const passed =
-      outcomes.every(outcome => outcome.exitCode === 0) &&
-      changes.outOfScope.length === 0;
+    if (changes.outOfScope.length > 0) {
+      outcomes.push({
+        name: 'scope',
+        command: 'scope check',
+        exitCode: 1,
+        outputTail:
+          'Files changed outside the task scope:\n' +
+          changes.outOfScope.join('\n'),
+        durationMs: 0,
+      });
+    }
+    const passed = outcomes.every(outcome => outcome.exitCode === 0);
     return {passed, changes, outcomes};
   } finally {
     await rm(dir, {recursive: true, force: true});
