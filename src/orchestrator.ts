@@ -17,6 +17,7 @@ import {
 import type {Ending, StepContext} from './orchestrator-steps.js';
 import {loadRepoProfile, resolveChecks} from './repo-profiles.js';
 import {
+  isRunId,
   loadResponse,
   loadState,
   newRunId,
@@ -76,9 +77,13 @@ async function prepare(
 export async function runPipeline(
   request: PipelineRequest,
   deps: PipelineDeps,
+  opts: {runId?: string} = {},
 ): Promise<PipelineResponse> {
+  if (opts.runId !== undefined && !isRunId(opts.runId)) {
+    throw new Error(`Run ${opts.runId} not found`);
+  }
   const parsed = PipelineRequestSchema.parse(request);
-  const runId = newRunId(deps.now?.());
+  const runId = opts.runId ?? newRunId(deps.now?.());
   const state: RunState = {
     runId,
     request: parsed,
@@ -180,13 +185,11 @@ export async function continueRun(
   return finish(ctx, ending, 'done');
 }
 
-const RUN_ID_PATTERN = /^\d{8}T\d{6}-[0-9a-f]{6}$/;
-
 export async function resumeRun(
   runId: string,
   deps: PipelineDeps,
 ): Promise<PipelineResponse> {
-  if (!RUN_ID_PATTERN.test(runId)) {
+  if (!isRunId(runId)) {
     throw new Error(`Run ${runId} not found`);
   }
   const state = await loadState(runsDir(deps), runId);

@@ -176,6 +176,38 @@ void test('approves in round 1 and commits the written file', async () => {
   assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
 });
 
+void test('runPipeline uses the given run id', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const runId = '20261203T101010-abcdef';
+  const response = await runPipeline(
+    request(repo),
+    {queryFn: fake, factoryHome: home},
+    {runId},
+  );
+  assert.equal(response.runId, runId);
+  assert.equal(response.outcome, 'approved');
+  assert.ok(await exists(path.join(home, 'runs', runId, 'state.json')));
+});
+
+void test('runPipeline rejects an invalid given run id', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async () => implemented());
+  await assert.rejects(
+    runPipeline(
+      request(repo),
+      {queryFn: fake, factoryHome: home},
+      {runId: '../x'},
+    ),
+    {message: 'Run ../x not found'},
+  );
+  assert.equal(await exists(path.join(home, 'runs')), false);
+});
+
 void test('passes only check commands to the review permission', async () => {
   const {repo, home} = await setup();
   const decisions: string[] = [];
