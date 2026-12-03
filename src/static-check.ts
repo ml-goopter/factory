@@ -64,6 +64,17 @@ function baseEnv(): Record<string, string> {
   return env;
 }
 
+function scopeOutcome(outOfScope: string[]): StaticCheckOutcome {
+  return {
+    name: 'scope',
+    command: 'scope check',
+    exitCode: 1,
+    outputTail:
+      'Files changed outside the task scope:\n' + outOfScope.join('\n'),
+    durationMs: 0,
+  };
+}
+
 export async function runSetup(
   worktreePath: string,
   commands: string[],
@@ -96,6 +107,13 @@ export async function runStaticCheck(
       req.baseRef,
       req.scope,
     );
+    if (before.outOfScope.length > 0) {
+      return {
+        passed: false,
+        changes: before,
+        outcomes: [scopeOutcome(before.outOfScope)],
+      };
+    }
     const applicable = req.checks.filter(check => applies(check, before));
     const envFor = (check: StaticCheck): Record<string, string> => ({
       ...baseEnv(),
@@ -134,15 +152,7 @@ export async function runStaticCheck(
       );
     }
     if (changes.outOfScope.length > 0) {
-      outcomes.push({
-        name: 'scope',
-        command: 'scope check',
-        exitCode: 1,
-        outputTail:
-          'Files changed outside the task scope:\n' +
-          changes.outOfScope.join('\n'),
-        durationMs: 0,
-      });
+      outcomes.push(scopeOutcome(changes.outOfScope));
     }
     const passed = outcomes.every(outcome => outcome.exitCode === 0);
     return {passed, changes, outcomes};

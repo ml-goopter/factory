@@ -184,31 +184,45 @@ void test('runShell merges stdout and stderr in order', async () => {
   assert.equal(result.output, 'one\ntwo\nthree\n');
 });
 
-void test('an out-of-scope change fails the step even when checks pass', async () => {
+void test('an out-of-scope change fails with only the scope outcome', async () => {
   const worktree = await setup();
   await writeFile(path.join(worktree, 'README.md'), '# Changed\n');
   const response = await runStaticCheck(
     request(worktree, [{name: 'ok', command: 'true'}], ['src/**']),
   );
-  assert.deepEqual(response.changes.outOfScope, ['README.md']);
-  assert.equal(response.outcomes[0].exitCode, 0);
   assert.equal(response.passed, false);
+  assert.deepEqual(response.changes.outOfScope, ['README.md']);
+  assert.deepEqual(response.outcomes, [
+    {
+      name: 'scope',
+      command: 'scope check',
+      exitCode: 1,
+      outputTail: 'Files changed outside the task scope:\nREADME.md',
+      durationMs: 0,
+    },
+  ]);
 });
 
-void test('an out-of-scope change adds a failing scope outcome listing the files', async () => {
+void test('an out-of-scope change runs no fixer and no check command', async () => {
   const worktree = await setup();
   await writeFile(path.join(worktree, 'README.md'), '# Changed\n');
-  const response = await runStaticCheck(
-    request(worktree, [{name: 'ok', command: 'true'}], ['src/**']),
+  const outside = `${worktree}-markers`;
+  cleanup.push(outside);
+  await runStaticCheck(
+    request(
+      worktree,
+      [
+        {
+          name: 'lint',
+          command: `mkdir -p ${outside} && touch ${outside}/checked`,
+          fix: `mkdir -p ${outside} && touch ${outside}/fixed`,
+        },
+      ],
+      ['src/**'],
+    ),
   );
-  assert.deepEqual(response.outcomes.at(-1), {
-    name: 'scope',
-    command: 'scope check',
-    exitCode: 1,
-    outputTail: 'Files changed outside the task scope:\nREADME.md',
-    durationMs: 0,
-  });
-  assert.equal(response.outcomes.length, 2);
+  assert.equal(existsSync(path.join(outside, 'checked')), false);
+  assert.equal(existsSync(path.join(outside, 'fixed')), false);
 });
 
 void test('an in-scope change adds no scope outcome', async () => {
