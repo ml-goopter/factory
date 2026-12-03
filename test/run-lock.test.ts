@@ -5,6 +5,7 @@ import {
   access,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   writeFile,
@@ -129,4 +130,74 @@ void test('release removes only our own lock', async () => {
   await writeLock(d, {pid: other, runId, processStart: 'x'});
   releaseRunLockSync(d, runId);
   assert.equal(await exists(lockPath(d, runId)), true);
+});
+
+void test('a live lock reads as live under another TZ and locale', async () => {
+  const d = await tempRunsDir();
+  await acquireRunLock(d, runId);
+  const saved = {
+    TZ: process.env.TZ,
+    LANG: process.env.LANG,
+    LC_ALL: process.env.LC_ALL,
+  };
+  try {
+    process.env.TZ = 'Asia/Tokyo';
+    process.env.LANG = 'fr_FR.UTF-8';
+    process.env.LC_ALL = 'fr_FR.UTF-8';
+    assert.ok(await readLiveLock(d, runId));
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+    releaseRunLockSync(d, runId);
+  }
+});
+
+void test('acquire leaves only the pid file behind', async () => {
+  const d = await tempRunsDir();
+  await acquireRunLock(d, runId);
+  assert.deepEqual(await readdir(path.join(d, runId)), ['pid']);
+  releaseRunLockSync(d, runId);
+});
+
+void test('a refused acquire leaves the existing lock untouched', async () => {
+  const d = await tempRunsDir();
+  await acquireRunLock(d, runId);
+  const before = await readFile(lockPath(d, runId), 'utf8');
+  await assert.rejects(acquireRunLock(d, runId), /is already running/);
+  assert.equal(await readFile(lockPath(d, runId), 'utf8'), before);
+  assert.deepEqual(await readdir(path.join(d, runId)), ['pid']);
+  releaseRunLockSync(d, runId);
+});
+
+void test('an empty pid file is stale', async () => {
+  const d = await tempRunsDir();
+  const file = lockPath(d, runId);
+  await mkdir(path.dirname(file), {recursive: true});
+  await writeFile(file, '');
+  assert.equal(await readLiveLock(d, runId), undefined);
+});
+
+void test('a pid file with the wrong shape is stale', async () => {
+  const d = await tempRunsDir();
+  const file = lockPath(d, runId);
+  await mkdir(path.dirname(file), {recursive: true});
+  await writeFile(file, JSON.stringify({pid: 'x'}));
+  assert.equal(await readLiveLock(d, runId), undefined);
+});
+
+void test('a lock naming another run is stale', async () => {
+  const d = await tempRunsDir();
+  const start = await processStartTime(process.pid);
+  assert.ok(start);
+  await writeLock(d, {
+    pid: process.pid,
+    runId: '20261203T000000-000000',
+    processStart: start,
+  });
+  assert.equal(await readLiveLock(d, runId), undefined);
 });

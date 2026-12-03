@@ -1,6 +1,7 @@
 import {execFile} from 'node:child_process';
+import {randomBytes} from 'node:crypto';
 import {readFileSync, rmSync} from 'node:fs';
-import {mkdir, open, readFile, rm} from 'node:fs/promises';
+import {link, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {promisify} from 'node:util';
 
@@ -28,12 +29,11 @@ export async function processStartTime(
   pid: number,
 ): Promise<string | undefined> {
   try {
-    const {stdout} = await execFileAsync('ps', [
-      '-o',
-      'lstart=',
-      '-p',
-      String(pid),
-    ]);
+    const {stdout} = await execFileAsync(
+      'ps',
+      ['-o', 'lstart=', '-p', String(pid)],
+      {env: {...process.env, LC_ALL: 'C', TZ: 'UTC'}},
+    );
     const start = stdout.trim();
     return start === '' ? undefined : start;
   } catch {
@@ -41,10 +41,12 @@ export async function processStartTime(
   }
 }
 
-function parseLock(text: string): RunLock | undefined {
+function parseLock(text: string, runId: string): RunLock | undefined {
   try {
     const parsed = RunLockSchema.safeParse(JSON.parse(text));
-    return parsed.success ? parsed.data : undefined;
+    return parsed.success && parsed.data.runId === runId
+      ? parsed.data
+      : undefined;
   } catch {
     return undefined;
   }
@@ -69,7 +71,7 @@ export async function readLiveLock(
   } catch {
     return undefined;
   }
-  const lock = parseLock(text);
+  const lock = parseLock(text, runId);
   if (!lock || !isAlive(lock.pid)) {
     return undefined;
   }
@@ -78,21 +80,19 @@ export async function readLiveLock(
 }
 
 async function writeLockFile(file: string, lock: RunLock): Promise<boolean> {
-  let handle;
+  const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
-    handle = await open(file, 'wx');
+    await writeFile(tmp, JSON.stringify(lock) + '\n');
+    await link(tmp, file);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
       return false;
     }
     throw error;
-  }
-  try {
-    await handle.writeFile(JSON.stringify(lock) + '\n');
   } finally {
-    await handle.close();
+    await rm(tmp, {force: true});
   }
-  return true;
 }
 
 export async function acquireRunLock(
@@ -126,7 +126,7 @@ export function releaseRunLockSync(runsDir: string, runId: string): void {
   } catch {
     return;
   }
-  if (parseLock(text)?.pid === process.pid) {
+  if (parseLock(text, runId)?.pid === process.pid) {
     rmSync(file, {force: true});
   }
 }
