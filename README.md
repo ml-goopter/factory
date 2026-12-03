@@ -18,23 +18,27 @@ Each round:
    go back; they are listed in the response.
 4. factory decides: approve, start the next round, or stop.
 
-On approval factory commits the worktree to the branch `factory/<task.id>`
-with `git -c core.hooksPath=/dev/null commit --no-verify`, so no git hook
-runs, including husky-style hooks in the worktree. The commit runs outside
-the sandbox, and hook scripts kept in the repo are files the agent can edit.
-factory first checks that the worktree still matches the diff the static
-check saw. The run stops with `blocked`, `max_rounds`, `budget_exceeded` or
-`error` otherwise.
+On approval factory commits the worktree to the branch `factory/<task.id>`.
+factory runs every git command (add, diff, status, worktree add, commit)
+with `-c core.hooksPath=/dev/null`, and the commit also with `--no-verify`,
+so no git hook runs, including husky-style hooks in the worktree. These
+commands run outside the sandbox, and hook scripts kept in the repo are
+files the agent can edit. Before committing, factory checks that the
+worktree still matches the diff the static check saw. The run stops with
+`blocked`, `max_rounds`, `budget_exceeded` or `error` otherwise.
 
 ## Sandboxing
 
 - The implementation agent runs Bash in the Claude Code sandbox with no
-  unsandboxed escape. Sandboxed Bash runs without asking. Edits are allowed
-  inside the worktree, and sandboxed Bash can also write the sandbox's temp
-  directories. Anything else that would ask for permission is denied.
-- The sandbox has no network, so `npm install` or tests that need the
-  network fail inside the agent. Put dependency installs in the profile's
-  `setup`.
+  unsandboxed escape. Sandboxed Bash runs without asking. Writes are limited
+  to the worktree plus whatever default write set the Claude Code sandbox
+  allows (not yet verified). Anything else that would ask for permission is
+  denied.
+- Network access is not granted to the sandbox; with no permission callback
+  an unlisted host is expected to be denied. Managed settings can still
+  allow domains. Not yet verified with a live run. Expect `npm install` or
+  tests that need the network to fail inside the agent, and put dependency
+  installs in the profile's `setup`.
 - The review agent runs Bash in the same sandbox, and every command that
   needs approval goes through factory's permission check: read-only git
   commands, the commands the implementation agent listed in `testsRun`, and
@@ -49,8 +53,9 @@ check saw. The run stops with `blocked`, `max_rounds`, `budget_exceeded` or
 ### Accepted risk
 
 Agents can edit gitignored files, such as package code in `node_modules`
-outside `node_modules/.bin`. The scope check and both worktree guards see
-only what `git add -A` and `git status` show, so they miss these edits.
+outside `node_modules/.bin`. The scope check and the three worktree guards
+(the diff before the review, `git status` and the diff after it, the diff
+before the commit) see only what git shows, so they miss these edits.
 Setup, fix and check commands run outside the sandbox and may load that
 code. This risk is accepted, not guarded.
 
@@ -125,7 +130,8 @@ exist yet in the repo.
 At setup factory resolves `repo.baseRef` to a commit and keeps it for the
 whole run. The worktree branches from that commit, and every diff uses it,
 so moving `main` during a run changes nothing. An unknown ref ends the run
-with `error`: `Base ref <baseRef> not found`.
+with `error`: `Base ref <baseRef> not found`. A repo path that is not a git
+repo reports git's own error instead.
 
 ## Commands
 
@@ -148,10 +154,12 @@ file or an unknown run id, prints `Error: <message>` instead of JSON.
 `factory resume <runId>` continues a run from the step where it stopped. A
 finished run prints its saved response. A run that failed during setup (no
 profile, base ref not found, branch exists, setup command failed) cannot be
-resumed. When the implementation call ends with an SDK result error that
-carries a session id, resume continues that session. A thrown error, such
-as a process or network failure before a session id exists, keeps no
-session, so resume starts a fresh one.
+resumed. When the implementation call ends with an SDK result error, or
+the stream ends with no result message (`no_result`), and the run has no
+session id yet, factory keeps the call's session id and resume continues
+that session. A thrown error, such as a process or network failure, keeps
+no session id, even if the stream had reported one, so resume starts a
+fresh session.
 
 When the branch already exists, the run fails with:
 
@@ -172,7 +180,9 @@ Or start a new run with a new task id.
 When the guard reports `review agent modified the worktree` or `worktree
 changed since the static check`, the run cannot finish: resume stops at a
 worktree guard. After `review agent modified the worktree`, resume stops at
-the pre-review guard with `worktree changed since the static check`. Remove
+the pre-review guard with `worktree changed since the static check`. The
+exception: if the review's cost reached `maxBudgetUsd`, resume ends as
+`budget_exceeded` before the guard. Remove
 the run's worktree and branch with the commands above, then start a new run,
 or use a new task id.
 
