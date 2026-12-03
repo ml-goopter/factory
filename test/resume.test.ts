@@ -9,7 +9,7 @@ import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
 import type {PipelineRequest} from '../src/contracts.js';
 import {resumeRun, runPipeline} from '../src/orchestrator.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
-import {loadResponse, loadState} from '../src/run-store.js';
+import {loadResponse, loadState, saveState} from '../src/run-store.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
@@ -162,4 +162,93 @@ void test('rejects a run id that is not a run id before reading files', async ()
       {message: `Run ${runId} not found`},
     );
   }
+});
+
+void test('resuming at static_check reruns the implementation in its session', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  const runsDir = path.join(home, 'runs');
+  const state = await loadState(runsDir, failed.runId);
+  state.step = 'static_check';
+  state.rounds = [];
+  await saveState(runsDir, state);
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(working.calls.length, 2);
+  assert.ok(!isReview(working.calls[0]));
+  assert.equal(working.calls[0].options?.resume, 'impl-sess');
+  assert.ok(isReview(working.calls[1]));
+  assert.equal(response.rounds.length, 1);
+  assert.equal(response.rounds[0].staticRetry, undefined);
+});
+
+void test('resuming at decide with an open finding starts the next round', async () => {
+  const {repo, home} = await setup();
+  const blockingFinding = {
+    severity: 'blocking',
+    category: 'correctness',
+    file: 'hello.txt',
+    claim: 'Greeting is wrong',
+    evidence: 'hello.txt says hello',
+  };
+  let implementations = 0;
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {findings: [blockingFinding], priorStatus: []},
+      } as Partial<SDKResultMessage>;
+    }
+    implementations += 1;
+    if (implementations === 2) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const runsDir = path.join(home, 'runs');
+  const state = await loadState(runsDir, failed.runId);
+  assert.equal(state.round, 2);
+  state.round = 1;
+  state.step = 'decide';
+  await saveState(runsDir, state);
+  const resolving = fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {
+          findings: [],
+          priorStatus: [{findingId: 'F1', status: 'resolved'}],
+        },
+      } as Partial<SDKResultMessage>;
+    }
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hi\n');
+    return implemented;
+  });
+  const response = await resumeRun(failed.runId, {
+    queryFn: resolving,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 2);
+  assert.deepEqual(
+    response.rounds[1].implementation.request.findingsToAddress.map(f => f.id),
+    ['F1'],
+  );
+  assert.equal(resolving.calls.length, 2);
 });

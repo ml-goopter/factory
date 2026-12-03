@@ -126,6 +126,16 @@ async function finish(
   return response;
 }
 
+function keepImplementationSession(state: RunState, error: AgentRunError) {
+  if (
+    state.step === 'implementation' &&
+    state.implementationSessionId === undefined &&
+    error.sessionId !== ''
+  ) {
+    state.implementationSessionId = error.sessionId;
+  }
+}
+
 export async function continueRun(
   state: RunState,
   deps: PipelineDeps,
@@ -147,7 +157,8 @@ export async function continueRun(
     while (!ending) {
       ending = await advance(ctx);
     }
-    delete state.error;
+    if (ending.error === undefined) delete state.error;
+    else state.error = ending.error;
   } catch (error) {
     if (error instanceof AgentRunError) state.spentUsd += error.costUsd;
     if (
@@ -157,6 +168,8 @@ export async function continueRun(
       delete state.error;
       ending = {outcome: 'budget_exceeded'};
     } else {
+      if (error instanceof AgentRunError)
+        keepImplementationSession(state, error);
       state.error = messageOf(error);
       ending = {outcome: 'error'};
     }

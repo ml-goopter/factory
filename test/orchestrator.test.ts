@@ -589,7 +589,7 @@ void test('a resumed run after a guard error does not review or commit the write
     factoryHome: home,
   });
   assert.equal(response.outcome, 'error');
-  assert.equal(response.error, 'review agent modified the worktree');
+  assert.equal(response.error, 'worktree changed since the static check');
   assert.equal(response.commit, undefined);
   assert.equal(resumed.calls.length, 0);
   const log = await git(response.worktreePath, ['log', '--format=%s']);
@@ -672,4 +672,97 @@ void test('a review out of budget ends the run as budget_exceeded', async () => 
   assert.equal(response.commit, undefined);
   assert.equal(response.error, undefined);
   assert.ok(Math.abs(response.totalCostUsd - 0.31) < 1e-9);
+});
+
+void test('an implementation that changes nothing ends the run as error before review', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(call =>
+    isReview(call) ? reviewed({}) : implemented(),
+  );
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'implementation made no changes');
+  assert.equal(response.commit, undefined);
+  assert.equal(fake.calls.filter(isReview).length, 0);
+  const state = await loadState(path.join(home, 'runs'), response.runId);
+  assert.equal(state.step, 'done');
+  assert.equal(state.error, 'implementation made no changes');
+});
+
+void test('approving again reuses the run commit when git normalised the title', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const req = request(repo);
+  req.task.title = 'Add greeting   ';
+  const first = await runPipeline(req, {queryFn: fake, factoryHome: home});
+  assert.ok(first.commit);
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  state.step = 'decide';
+  const response = await continueRun(state, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.commit, first.commit);
+});
+
+void test('resuming at decide refuses to commit a worktree changed since the static check', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeGreeting(call);
+    return implemented();
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  state.step = 'decide';
+  await writeFile(path.join(first.worktreePath, 'unreviewed.txt'), 'x\n');
+  const response = await continueRun(state, {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'worktree changed since the static check');
+  assert.equal(response.commit, undefined);
+  const log = await git(response.worktreePath, ['log', '--format=%s']);
+  assert.deepEqual(log.trim().split('\n'), ['Initial commit']);
+});
+
+void test('an implementation error keeps its session for resume', async () => {
+  const {repo, home} = await setup();
+  const failing = fakeQuery(async call => {
+    await writeGreeting(call);
+    return {
+      subtype: 'error_max_turns',
+      errors: ['too many turns'],
+      session_id: 'impl-sess',
+      total_cost_usd: 0.2,
+    } as Partial<SDKResultMessage>;
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: failing,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'error');
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  assert.equal(state.step, 'implementation');
+  assert.equal(state.implementationSessionId, 'impl-sess');
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await continueRun(state, {queryFn: fake, factoryHome: home});
+  assert.equal(response.outcome, 'approved');
+  assert.equal(fake.calls[0].options?.resume, 'impl-sess');
 });

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {rm, unlink, writeFile} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {chmod, rm, unlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
@@ -117,6 +118,18 @@ void test('commitAll commits untracked files and returns the sha', async () => {
   assert.match(stat, /src\/new\.ts/);
   const head = await git(worktree, ['rev-parse', 'HEAD']);
   assert.equal(head.trim(), sha);
+});
+
+void test('commitAll skips commit hooks', async () => {
+  const {repo, worktree} = await setup();
+  const marker = path.join(repo, 'hook-ran');
+  const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
+  await writeFile(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+  await chmod(hook, 0o755);
+  await makeChanges(worktree);
+  const sha = await commitAll(worktree, 'Apply task');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  assert.equal(existsSync(marker), false);
 });
 
 void test('branchExists detects existing branches', async () => {

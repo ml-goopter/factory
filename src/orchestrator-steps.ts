@@ -33,6 +33,7 @@ export interface StepContext {
 export interface Ending {
   outcome: PipelineOutcome;
   commit?: string;
+  error?: string;
 }
 
 export function branchName(task: Task): string {
@@ -129,15 +130,35 @@ async function worktreeSnapshot(state: RunState): Promise<WorktreeSnapshot> {
 }
 
 const WORKTREE_MODIFIED = 'review agent modified the worktree';
+const WORKTREE_CHANGED = 'worktree changed since the static check';
+const NO_CHANGES = 'implementation made no changes';
 
-async function commitApproved(state: RunState): Promise<string> {
-  const message = `${state.request.task.title}\n\nfactory run ${state.runId}`;
-  const head = await git(state.worktreePath, ['log', '-1', '--format=%B']);
-  if (head.trimEnd() === message) {
-    const sha = await git(state.worktreePath, ['rev-parse', 'HEAD']);
+function lastLine(message: string): string {
+  const lines = message
+    .split('\n')
+    .map(line => line.trim())
+    .filter(line => line !== '');
+  return lines.at(-1) ?? '';
+}
+
+async function commitApproved(state: RunState, round: Round): Promise<string> {
+  const {request, worktreePath} = state;
+  const current = await collectChangeSet(
+    worktreePath,
+    request.repo.baseRef,
+    request.task.scope,
+  );
+  if (current.diff !== latestStaticCheck(round).changes.diff) {
+    throw new Error(WORKTREE_CHANGED);
+  }
+  const trailer = `factory run ${state.runId}`;
+  const message = `${request.task.title}\n\n${trailer}`;
+  const head = await git(worktreePath, ['log', '-1', '--format=%B']);
+  if (lastLine(head) === trailer) {
+    const sha = await git(worktreePath, ['rev-parse', 'HEAD']);
     return sha.trim();
   }
-  return commitAll(state.worktreePath, message);
+  return commitAll(worktreePath, message);
 }
 
 export async function implementationStep(
@@ -190,6 +211,8 @@ export async function staticCheckStep(
   }
   if (pending.response.status === 'blocked') {
     await moveTo(ctx, 'decide');
+  } else if (response.passed && response.changes.files.length === 0) {
+    return {outcome: 'error', error: NO_CHANGES};
   } else if (response.passed) {
     await moveTo(ctx, 'review');
   } else {
@@ -217,7 +240,7 @@ export async function reviewStep(
   };
   const before = await worktreeSnapshot(state);
   if (before.diff !== check.changes.diff) {
-    throw new Error(WORKTREE_MODIFIED);
+    throw new Error(WORKTREE_CHANGED);
   }
   const call = await runReview(request, {
     worktreePath: state.worktreePath,
@@ -253,7 +276,7 @@ export async function decideStep(
     maxBudgetUsd: state.request.limits.maxBudgetUsd,
   });
   if (decision.kind === 'approve') {
-    return {outcome: 'approved', commit: await commitApproved(state)};
+    return {outcome: 'approved', commit: await commitApproved(state, round)};
   }
   if (decision.kind === 'next_round') {
     state.round += 1;
