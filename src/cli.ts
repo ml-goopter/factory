@@ -29,6 +29,7 @@ export interface CliDeps {
   queryFn: QueryFn;
   factoryHome: string;
   stdout: (s: string) => void;
+  serveMcp?: (factoryHome: string) => Promise<void>;
 }
 
 type Command =
@@ -155,9 +156,14 @@ async function resume(
 
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const command = parseArgs(argv);
-  if (command === undefined || command.kind === 'serve-mcp') {
+  if (command === undefined) {
     deps.stdout(`${USAGE}\n`);
     return 2;
+  }
+  if (command.kind === 'serve-mcp') {
+    const serve = deps.serveMcp ?? (await import('./mcp-server.js')).serveMcp;
+    await serve(deps.factoryHome);
+    return 0;
   }
   const pipelineDeps: PipelineDeps = {
     queryFn: deps.queryFn,
