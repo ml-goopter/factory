@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {closeSync, openSync} from 'node:fs';
-import {mkdir, readFile, stat} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -9,8 +9,14 @@ import {StdioServerTransport} from '@modelcontextprotocol/sdk/server/stdio.js';
 import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 
+import {
+  DEFAULT_SIGKILL_AFTER_MS,
+  escalateCancel,
+  readLiveProcess,
+  signalGroup,
+} from './cancel-escalation.js';
 import {PipelineRequestSchema} from './contracts.js';
-import {readLiveLock, readLiveSpawned, recordSpawned} from './run-lock.js';
+import {recordSpawned} from './run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from './run-status.js';
 import {
   archiveResponse,
@@ -30,10 +36,10 @@ export interface McpDeps {
   spawn: Spawner;
   sigkillAfterMs?: number;
   now?: () => Date;
+  cliPath?: string;
 }
 
 const DEFAULT_MAX_RUNS = 20;
-const DEFAULT_SIGKILL_AFTER_MS = 10_000;
 const DEFAULT_LIST_LIMIT = 20;
 
 export function defaultSpawner(
@@ -60,6 +66,18 @@ export function defaultSpawner(
   };
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function waitCommand(
+  factoryHome: string,
+  cliPath: string,
+  runId: string,
+): string {
+  return `FACTORY_HOME=${shellQuote(factoryHome)} ${shellQuote(process.execPath)} ${shellQuote(cliPath)} wait ${runId}`;
+}
+
 function jsonResult(value: unknown): CallToolResult {
   return {content: [{type: 'text', text: JSON.stringify(value, null, 2)}]};
 }
@@ -70,95 +88,22 @@ function requireRunId(runId: string): void {
   }
 }
 
-async function mtimeMs(file: string): Promise<number | undefined> {
-  try {
-    return (await stat(file)).mtimeMs;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return undefined;
-    }
-    throw error;
-  }
-}
-
-function sendSignal(target: number, signal: NodeJS.Signals): boolean {
-  try {
-    process.kill(target, signal);
-    return true;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
-      throw error;
-    }
-    return false;
-  }
-}
-
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
-  if (!sendSignal(-pid, signal)) {
-    sendSignal(pid, signal);
-  }
-}
-
-interface LiveProcess {
-  pid: number;
-  startedFile: string;
-}
-
-async function readLiveProcess(
-  runsDir: string,
-  runId: string,
-): Promise<LiveProcess | undefined> {
-  const lock = await readLiveLock(runsDir, runId);
-  const spawned = await readLiveSpawned(runsDir, runId);
-  if (spawned && (!lock || lock.pid === spawned.pid)) {
-    return {pid: spawned.pid, startedFile: 'spawned.json'};
-  }
-  return lock ? {pid: lock.pid, startedFile: 'pid'} : undefined;
-}
-
-async function cancelledAt(
-  runsDir: string,
-  runId: string,
-  live: LiveProcess,
-): Promise<number | undefined> {
-  const dir = runDir(runsDir, runId);
-  const cancelTime = await mtimeMs(path.join(dir, 'cancelled.json'));
-  const startTime = await mtimeMs(path.join(dir, live.startedFile));
-  if (cancelTime === undefined || startTime === undefined) {
-    return undefined;
-  }
-  if (cancelTime < startTime) {
-    return undefined;
-  }
-  try {
-    const parsed = z
-      .object({at: z.string()})
-      .safeParse(
-        JSON.parse(await readFile(path.join(dir, 'cancelled.json'), 'utf8')),
-      );
-    const at = parsed.success ? Date.parse(parsed.data.at) : NaN;
-    return Number.isNaN(at) ? cancelTime : at;
-  } catch {
-    return cancelTime;
-  }
-}
-
 export function createFactoryServer(deps: McpDeps): McpServer {
   const runsDir = path.resolve(deps.factoryHome, 'runs');
   const sigkillAfterMs = deps.sigkillAfterMs ?? DEFAULT_SIGKILL_AFTER_MS;
   const now = () => deps.now?.() ?? new Date();
   const server = new McpServer({name: 'factory', version: '1.0.0'});
 
-  const escalate = async (
-    runId: string,
-    live: LiveProcess,
-  ): Promise<number | undefined> => {
-    const at = await cancelledAt(runsDir, runId, live);
-    if (at !== undefined && now().getTime() - at >= sigkillAfterMs) {
-      signalGroup(live.pid, 'SIGKILL');
-    }
-    return at;
-  };
+  const escalate = (runId: string): Promise<number | undefined> =>
+    escalateCancel(runsDir, runId, {now: now(), sigkillAfterMs});
+
+  const withWaitCommand = <T extends {runId: string}>(value: T) =>
+    deps.cliPath === undefined
+      ? value
+      : {
+          ...value,
+          waitCommand: waitCommand(deps.factoryHome, deps.cliPath, value.runId),
+        };
 
   let gate: Promise<unknown> = Promise.resolve();
   const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
@@ -202,11 +147,13 @@ export function createFactoryServer(deps: McpDeps): McpServer {
         await spawnLogged(id, ['run', requestFile, '--run-id', id]);
         return id;
       });
-      return jsonResult({
-        runId,
-        branch: `factory/${valid.task.id}`,
-        worktreePath: path.resolve(deps.factoryHome, 'work', runId),
-      });
+      return jsonResult(
+        withWaitCommand({
+          runId,
+          branch: `factory/${valid.task.id}`,
+          worktreePath: path.resolve(deps.factoryHome, 'work', runId),
+        }),
+      );
     },
   );
 
@@ -219,10 +166,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
     async ({runId}) => {
       requireRunId(runId);
-      const live = await readLiveProcess(runsDir, runId);
-      if (live) {
-        await escalate(runId, live);
-      }
+      await escalate(runId);
       return jsonResult(await readRunStatus(runsDir, runId));
     },
   );
@@ -256,7 +200,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
       if (!live) {
         throw new Error(`Run ${runId} is not running`);
       }
-      const at = await escalate(runId, live);
+      const at = await escalate(runId);
       if (at === undefined) {
         await writeJsonAtomic(
           path.join(runDir(runsDir, runId), 'cancelled.json'),
@@ -289,7 +233,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
         await archiveResponse(runsDir, runId);
         await spawnLogged(runId, ['resume', runId]);
       });
-      return jsonResult({runId});
+      return jsonResult(withWaitCommand({runId}));
     },
   );
 
@@ -321,6 +265,7 @@ export async function serveMcp(factoryHome: string): Promise<void> {
     factoryHome: home,
     maxRuns: maxRunsFromEnv(),
     spawn: defaultSpawner(cliPath, {...process.env, FACTORY_HOME: home}),
+    cliPath,
   });
   const closed = new Promise<void>(resolve => {
     process.stdin.once('end', resolve);
