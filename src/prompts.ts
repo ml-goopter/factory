@@ -2,7 +2,8 @@ import type {ImplementationRequest, ReviewRequest} from './contracts.js';
 
 export const IMPLEMENTATION_SYSTEM_PROMPT =
   'You implement one task in this git worktree. Stay inside the task scope ' +
-  'and do not touch files it does not cover. Never run git commit or git ' +
+  'and do not touch files it does not cover. Never create, change or ' +
+  'delete .factory.json at the repository root. Never run git commit or git ' +
   'push, and never create or change branches; the pipeline commits your ' +
   'work. Run the targeted tests yourself and list each command you ran in ' +
   'testsRun with whether it passed. When a later round sends findings, ' +
