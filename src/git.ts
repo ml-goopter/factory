@@ -1,4 +1,5 @@
 import {execFile} from 'node:child_process';
+import {setTimeout as delay} from 'node:timers/promises';
 import {minimatch} from 'minimatch';
 
 import type {ChangeSet, Task} from './contracts.js';
@@ -79,14 +80,32 @@ export async function createWorktree(
   branch: string,
   worktreePath: string,
 ): Promise<void> {
-  await git(repoPath, [
-    'worktree',
-    'add',
-    '-b',
-    branch,
-    worktreePath,
-    baseCommit,
-  ]);
+  const args = ['worktree', 'add', '-b', branch, worktreePath, baseCommit];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await git(repoPath, args);
+      return;
+    } catch (error) {
+      if (attempt >= LOCK_RETRY_DELAYS_MS.length || !isLockError(error)) {
+        throw error;
+      }
+      await delay(LOCK_RETRY_DELAYS_MS[attempt]);
+    }
+  }
+}
+
+const LOCK_RETRY_DELAYS_MS = [200, 400, 800];
+
+function isLockError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  if (!message.includes('.lock')) {
+    return false;
+  }
+  return (
+    message.includes('index.lock') ||
+    message.includes('cannot lock ref') ||
+    message.includes('Unable to create')
+  );
 }
 
 export function inScope(file: string, scope: Task['scope']): boolean {
