@@ -2,8 +2,12 @@
   "name": "factory",
   "version": "1.0.0",
   "description": "Agent orchestration on the Claude Agent SDK",
+  "bin": {
+    "factory": "build/src/cli.js"
+  },
   "scripts": {
     "build": "tsc",
+    "start": "node build/src/cli.js",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
     "lint": "gts lint",

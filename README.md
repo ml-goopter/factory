@@ -1,0 +1,127 @@
+# factory
+
+factory runs one coding task through an implement-and-review loop on the
+Claude Agent SDK.
+
+Each round:
+
+1. An implementation agent edits a git worktree to do the task. It never
+   commits.
+2. The static checks from the repo profile run in the worktree. Fix commands
+   run first. If a check fails, or a file outside the task scope changed, the
+   implementation agent gets one free retry in the same round.
+3. A read-only review agent reviews the diff and reports findings. Blocking
+   findings go back to the implementation agent in the next round. Nits never
+   go back; they are listed in the response.
+4. factory decides: approve, start the next round, or stop.
+
+On approval factory commits the worktree to the branch `factory/<task.id>`.
+The run stops with `blocked`, `max_rounds`, `budget_exceeded` or `error`
+otherwise.
+
+## Setup
+
+```sh
+npm ci
+npm run build
+```
+
+`npm run check` runs the type check, lint and tests.
+
+## Repo profiles
+
+Each target repo needs a profile in `repos/<name>.json`. factory picks the
+profile whose `repo` resolves to the request's `repo.path`.
+
+```json
+{
+  "repo": "/Users/me/Src/myrepo",
+  "setup": ["npm ci"],
+  "checks": [
+    {"name": "typecheck", "command": "npx tsc --noEmit"},
+    {"name": "lint", "command": "npx gts lint", "fix": "npx gts fix"},
+    {"name": "test", "command": "npm test", "when": ["src/**", "test/**"], "timeoutMs": 600000}
+  ]
+}
+```
+
+- `setup` runs once in a new worktree, before the first agent call.
+- `checks` must not be empty. `fix` runs before `command`. `when` limits a
+  check to change sets that touch a matching file. `timeoutMs` defaults to
+  300000. `env` adds environment variables.
+- Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND` and
+  `FACTORY_CHANGED_FILES` (a file with one changed path per line).
+- A task's own `checks` replace the profile's checks.
+
+## Request file
+
+```json
+{
+  "task": {
+    "id": "add-greeting",
+    "title": "Add a greeting",
+    "goal": "Add a hello() function to src/greet.ts that returns 'hello'.",
+    "acceptanceCriteria": [
+      "hello() returns 'hello'",
+      "a test covers hello()"
+    ],
+    "scope": {"include": ["src/**", "test/**"], "exclude": ["src/generated/**"]},
+    "context": "Optional notes for both agents."
+  },
+  "repo": {"path": "/Users/me/Src/myrepo", "baseRef": "main"},
+  "limits": {"maxRounds": 3, "maxBudgetUsd": 10},
+  "models": {
+    "implementation": {"model": "claude-opus-5-5", "effort": "high"},
+    "review": {"model": "claude-opus-5-5", "effort": "xhigh"}
+  }
+}
+```
+
+`limits.maxRounds` is 1, 2 or 3. `maxBudgetUsd` and `models` are optional;
+the models above are the defaults. The branch `factory/<task.id>` must not
+exist yet in the repo.
+
+## Commands
+
+```sh
+factory run request.json
+factory resume 20261203T120000-1a2b3c
+```
+
+Without a linked `bin`, use `npm start -- run request.json`.
+
+Both commands print the `PipelineResponse` as JSON. The exit code is 0 when
+the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
+arguments. Errors print as `Error: <message>`.
+
+`factory resume <runId>` continues a run from the step where it stopped. A
+finished run prints its saved response. A run that failed during setup (no
+profile, branch exists, setup command failed) cannot be resumed. When the
+review guard reports `review agent modified the worktree`, start a new run.
+
+## Where things go
+
+The factory root is `FACTORY_HOME`, or the current directory when it is not
+set.
+
+- `repos/` holds the repo profiles.
+- `runs/<runId>/state.json` is the run state, saved after every step.
+- `runs/<runId>/response.json` is the final response.
+- `work/<runId>` is the git worktree for the run, on branch
+  `factory/<task.id>`.
+
+`runs/` and `work/` are git-ignored. factory does not remove worktrees; use
+`git worktree remove` in the target repo when done.
+
+## Agent sessions
+
+Every agent call is a saved Claude Code session. The session ids are in the
+response: `rounds[].implementation.sessionId`,
+`rounds[].staticRetry.implementation.sessionId` and
+`rounds[].review.sessionId`. To open one, run Claude Code from the run's
+worktree:
+
+```sh
+cd work/<runId>
+claude --resume <sessionId>
+```
