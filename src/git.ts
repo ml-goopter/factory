@@ -111,7 +111,14 @@ export async function commitAll(
   message: string,
 ): Promise<string> {
   await git(worktreePath, ['add', '-A']);
-  await git(worktreePath, ['commit', '--no-verify', '-m', message]);
+  await git(worktreePath, [
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '--no-verify',
+    '-m',
+    message,
+  ]);
   const sha = await git(worktreePath, ['rev-parse', 'HEAD']);
   return sha.trim();
 }

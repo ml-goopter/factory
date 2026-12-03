@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {chmod, rm, unlink, writeFile} from 'node:fs/promises';
+import {chmod, mkdir, rm, unlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
@@ -120,16 +120,56 @@ void test('commitAll commits untracked files and returns the sha', async () => {
   assert.equal(head.trim(), sha);
 });
 
-void test('commitAll skips commit hooks', async () => {
+const HOOKS = [
+  'pre-commit',
+  'commit-msg',
+  'prepare-commit-msg',
+  'post-commit',
+  'reference-transaction',
+];
+
+async function installHooks(dir: string, markerDir: string): Promise<string[]> {
+  await mkdir(dir, {recursive: true});
+  const markers: string[] = [];
+  for (const name of HOOKS) {
+    const marker = path.join(markerDir, `${name}-ran`);
+    markers.push(marker);
+    const hook = path.join(dir, name);
+    await writeFile(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
+    await chmod(hook, 0o755);
+  }
+  return markers;
+}
+
+void test('commitAll skips every git hook', async () => {
   const {repo, worktree} = await setup();
-  const marker = path.join(repo, 'hook-ran');
-  const hook = path.join(repo, '.git', 'hooks', 'pre-commit');
-  await writeFile(hook, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`);
-  await chmod(hook, 0o755);
+  const markers = await installHooks(path.join(repo, '.git', 'hooks'), repo);
   await makeChanges(worktree);
   const sha = await commitAll(worktree, 'Apply task');
   assert.match(sha, /^[0-9a-f]{40}$/);
-  assert.equal(existsSync(marker), false);
+  for (const marker of markers) {
+    assert.equal(existsSync(marker), false, marker);
+  }
+});
+
+void test('commitAll skips hooks in a tracked core.hooksPath folder', async () => {
+  const {repo, worktree} = await setup();
+  const markers = await installHooks(path.join(worktree, '.husky'), repo);
+  await git(worktree, ['add', '.husky']);
+  await git(worktree, [
+    '-c',
+    'core.hooksPath=/dev/null',
+    'commit',
+    '-m',
+    'Add hooks',
+  ]);
+  await git(repo, ['config', 'core.hooksPath', '.husky']);
+  await makeChanges(worktree);
+  const sha = await commitAll(worktree, 'Apply task');
+  assert.match(sha, /^[0-9a-f]{40}$/);
+  for (const marker of markers) {
+    assert.equal(existsSync(marker), false, marker);
+  }
 });
 
 void test('branchExists detects existing branches', async () => {
