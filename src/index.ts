@@ -1,7 +1,3 @@
-/**
- * @fileoverview CLI entry point: runs one agent with the given prompt.
- */
-
 import {runAgent} from './agent.js';
 
 async function main(): Promise<void> {

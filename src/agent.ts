@@ -1,13 +1,7 @@
-/**
- * @fileoverview Thin wrapper around the Claude Agent SDK `query()` loop.
- */
-
 import {query, type Options} from '@anthropic-ai/claude-agent-sdk';
 
-/** Default model for orchestrated agents. */
 export const DEFAULT_MODEL = 'claude-opus-5-5';
 
-/** Outcome of a single agent run. */
 export interface AgentRunResult {
   readonly ok: boolean;
   readonly text: string;
@@ -16,22 +10,15 @@ export interface AgentRunResult {
   readonly costUsd: number;
 }
 
-/** Options for {@link runAgent}. */
 export interface RunAgentOptions {
   readonly prompt: string;
   readonly cwd?: string;
   readonly model?: string;
   readonly maxTurns?: number;
   readonly allowedTools?: string[];
-  /** Extra SDK options; these override the fields above. */
   readonly sdkOptions?: Options;
 }
 
-/**
- * Runs one agent to completion and returns its final result.
- * @param options What to run and how.
- * @return The final result message, summarized.
- */
 export async function runAgent(
   options: RunAgentOptions,
 ): Promise<AgentRunResult> {
