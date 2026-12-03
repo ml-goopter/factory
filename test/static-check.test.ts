@@ -321,3 +321,10 @@ void test('adding .FACTORY.JSON fails the scope check', async () => {
   await writeFile(path.join(worktree, '.FACTORY.JSON'), '{"checks": []}\n');
   await assertProfileRejected(worktree, '.FACTORY.JSON');
 });
+
+void test('adding .factory.j\u017Fon fails the scope check', async () => {
+  const worktree = await profileSetup(false);
+  const name = '.factory.j\u017Fon';
+  await writeFile(path.join(worktree, name), '{"checks": []}\n');
+  await assertProfileRejected(worktree, name);
+});

@@ -111,7 +111,7 @@ function isLockError(error: unknown): boolean {
 const REPO_PROFILE = '.factory.json';
 
 export function inScope(file: string, scope: Task['scope']): boolean {
-  const lower = file.toLowerCase();
+  const lower = file.normalize('NFKC').toUpperCase().toLowerCase();
   if (lower === REPO_PROFILE || lower.startsWith(`${REPO_PROFILE}/`)) {
     return false;
   }

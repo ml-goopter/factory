@@ -113,6 +113,8 @@ void test('inScope rejects case variants and paths under .factory.json', () => {
     '.FACTORY.JSON',
     '.factory.json/x',
     '.FACTORY.JSON/x',
+    '.factory.j\u017Fon',
+    '.factory.j\u017Fon/x',
   ]) {
     assert.equal(inScope(file, {include: ['**']}), false, file);
   }
