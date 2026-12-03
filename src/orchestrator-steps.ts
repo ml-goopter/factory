@@ -1,0 +1,269 @@
+import type {QueryFn} from './agent.js';
+import {DEFAULT_MODELS} from './contracts.js';
+import type {
+  AgentCall,
+  ImplementationRequest,
+  ImplementationResponse,
+  PipelineOutcome,
+  PipelineResponse,
+  ReviewRequest,
+  Round,
+  RunState,
+  StaticCheck,
+  StaticCheckOutcome,
+  StaticCheckRequest,
+  StaticCheckResponse,
+  Task,
+} from './contracts.js';
+import {applyReview, decide} from './decide.js';
+import {collectChangeSet, commitAll, git} from './git.js';
+import {runImplementation} from './implementation.js';
+import {runReview} from './review.js';
+import {saveState} from './run-store.js';
+import {runStaticCheck} from './static-check.js';
+
+export interface StepContext {
+  state: RunState;
+  queryFn: QueryFn;
+  runsDir: string;
+  checks: StaticCheck[];
+  pending?: AgentCall<ImplementationRequest, ImplementationResponse>;
+}
+
+export interface Ending {
+  outcome: PipelineOutcome;
+  commit?: string;
+}
+
+export function branchName(task: Task): string {
+  return `factory/${task.id}`;
+}
+
+function remainingBudget(state: RunState): number | undefined {
+  const max = state.request.limits.maxBudgetUsd;
+  return max === undefined ? undefined : max - state.spentUsd;
+}
+
+function budgetSpent(state: RunState): boolean {
+  const remaining = remainingBudget(state);
+  return remaining !== undefined && remaining <= 0;
+}
+
+function currentRound(state: RunState): Round | undefined {
+  return state.rounds.find(round => round.round === state.round);
+}
+
+function requireRound(state: RunState): Round {
+  const round = currentRound(state);
+  if (!round) {
+    throw new Error(`Run ${state.runId} has no record of round ${state.round}`);
+  }
+  return round;
+}
+
+function latestImplementation(round: Round) {
+  return (round.staticRetry ?? round).implementation;
+}
+
+function latestStaticCheck(round: Round): StaticCheckResponse {
+  return (round.staticRetry ?? round).staticCheck.response;
+}
+
+function failing(response: StaticCheckResponse): StaticCheckOutcome[] {
+  return response.outcomes.filter(outcome => outcome.exitCode !== 0);
+}
+
+function implementationRequest(state: RunState): ImplementationRequest {
+  const task = state.request.task;
+  const current = currentRound(state);
+  if (current) {
+    return {
+      task,
+      round: state.round,
+      findingsToAddress: [],
+      failedChecks: failing(current.staticCheck.response),
+    };
+  }
+  const previous = state.rounds.find(round => round.round === state.round - 1);
+  const lastCheck = previous && latestStaticCheck(previous);
+  return {
+    task,
+    round: state.round,
+    findingsToAddress: state.ledger.open,
+    failedChecks: lastCheck && !lastCheck.passed ? failing(lastCheck) : [],
+  };
+}
+
+function disputes(round: Round): ReviewRequest['disputes'] {
+  const notes = new Map<string, string>();
+  const calls = [round.implementation, round.staticRetry?.implementation];
+  for (const call of calls) {
+    for (const response of call?.response.responses ?? []) {
+      if (response.action === 'disputed') {
+        notes.set(response.findingId, response.note);
+      }
+    }
+  }
+  return [...notes].map(([findingId, note]) => ({findingId, note}));
+}
+
+async function moveTo(ctx: StepContext, step: RunState['step']) {
+  ctx.state.step = step;
+  await saveState(ctx.runsDir, ctx.state);
+}
+
+async function worktreeSnapshot(state: RunState): Promise<string> {
+  const {request, worktreePath} = state;
+  const changes = await collectChangeSet(
+    worktreePath,
+    request.repo.baseRef,
+    request.task.scope,
+  );
+  const status = await git(worktreePath, ['status', '--porcelain']);
+  return `${status}\0${changes.diff}`;
+}
+
+export async function implementationStep(
+  ctx: StepContext,
+): Promise<Ending | undefined> {
+  const {state} = ctx;
+  if (budgetSpent(state)) return {outcome: 'budget_exceeded'};
+  const call = await runImplementation(implementationRequest(state), {
+    worktreePath: state.worktreePath,
+    sessionId: state.implementationSessionId,
+    model:
+      state.request.models?.implementation ?? DEFAULT_MODELS.implementation,
+    maxBudgetUsd: remainingBudget(state),
+    queryFn: ctx.queryFn,
+  });
+  state.spentUsd += call.costUsd;
+  state.implementationSessionId = call.sessionId;
+  ctx.pending = call;
+  await moveTo(ctx, 'static_check');
+  return undefined;
+}
+
+export async function staticCheckStep(
+  ctx: StepContext,
+): Promise<Ending | undefined> {
+  const {state, pending} = ctx;
+  if (!pending) {
+    await moveTo(ctx, 'implementation');
+    return undefined;
+  }
+  const request: StaticCheckRequest = {
+    worktreePath: state.worktreePath,
+    baseRef: state.request.repo.baseRef,
+    round: state.round,
+    checks: ctx.checks,
+    scope: state.request.task.scope,
+  };
+  const response = await runStaticCheck(request);
+  ctx.pending = undefined;
+  const current = currentRound(state);
+  const staticCheck = {request, response};
+  if (current) {
+    current.staticRetry = {implementation: pending, staticCheck};
+  } else {
+    state.rounds.push({
+      round: state.round,
+      implementation: pending,
+      staticCheck,
+    });
+  }
+  if (pending.response.status === 'blocked') {
+    await moveTo(ctx, 'decide');
+  } else if (response.passed) {
+    await moveTo(ctx, 'review');
+  } else {
+    await moveTo(ctx, current ? 'decide' : 'implementation');
+  }
+  return undefined;
+}
+
+export async function reviewStep(
+  ctx: StepContext,
+): Promise<Ending | undefined> {
+  const {state} = ctx;
+  if (budgetSpent(state)) return {outcome: 'budget_exceeded'};
+  const round = requireRound(state);
+  const implementation = latestImplementation(round);
+  const check = latestStaticCheck(round);
+  const request: ReviewRequest = {
+    task: state.request.task,
+    round: state.round,
+    changes: check.changes,
+    staticChecks: check.outcomes,
+    testsRun: implementation.response.testsRun,
+    priorFindings: state.ledger.open,
+    disputes: disputes(round),
+  };
+  const before = await worktreeSnapshot(state);
+  const call = await runReview(request, {
+    worktreePath: state.worktreePath,
+    model: state.request.models?.review ?? DEFAULT_MODELS.review,
+    maxBudgetUsd: remainingBudget(state),
+    staticCommands: ctx.checks.map(item => item.command),
+    queryFn: ctx.queryFn,
+  });
+  state.spentUsd += call.costUsd;
+  const after = await worktreeSnapshot(state);
+  if (before !== after) {
+    throw new Error('review agent modified the worktree');
+  }
+  const applied = applyReview(state.ledger, call.response);
+  state.ledger = applied.ledger;
+  round.review = {...call, response: applied.response};
+  await moveTo(ctx, 'decide');
+  return undefined;
+}
+
+export async function decideStep(
+  ctx: StepContext,
+): Promise<Ending | undefined> {
+  const {state} = ctx;
+  const round = requireRound(state);
+  const decision = decide({
+    round: state.round,
+    maxRounds: state.request.limits.maxRounds,
+    implementationStatus: latestImplementation(round).response.status,
+    staticPassed: latestStaticCheck(round).passed,
+    openBlocking: state.ledger.open.length,
+    spentUsd: state.spentUsd,
+    maxBudgetUsd: state.request.limits.maxBudgetUsd,
+  });
+  if (decision.kind === 'approve') {
+    const commit = await commitAll(
+      state.worktreePath,
+      `${state.request.task.title}\n\nfactory run ${state.runId}`,
+    );
+    return {outcome: 'approved', commit};
+  }
+  if (decision.kind === 'next_round') {
+    state.round += 1;
+    await moveTo(ctx, 'implementation');
+    return undefined;
+  }
+  return {outcome: decision.outcome};
+}
+
+export function buildResponse(
+  state: RunState,
+  ending: Ending,
+): PipelineResponse {
+  const response: PipelineResponse = {
+    runId: state.runId,
+    outcome: ending.outcome,
+    branch: branchName(state.request.task),
+    worktreePath: state.worktreePath,
+    openFindings: state.ledger.open,
+    nits: state.ledger.nits,
+    rounds: state.rounds,
+    totalCostUsd: state.spentUsd,
+  };
+  if (ending.commit !== undefined) response.commit = ending.commit;
+  if (ending.outcome === 'error' && state.error !== undefined) {
+    response.error = state.error;
+  }
+  return response;
+}

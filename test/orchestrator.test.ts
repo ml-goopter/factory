@@ -1,0 +1,532 @@
+import assert from 'node:assert/strict';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {after, test} from 'node:test';
+
+import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
+
+import type {
+  Finding,
+  ImplementationResponse,
+  PipelineRequest,
+  ReviewAgentOutput,
+} from '../src/contracts.js';
+import {git} from '../src/git.js';
+import {runPipeline} from '../src/orchestrator.js';
+import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
+import {fakeQuery} from './helpers/fake-query.js';
+import type {QueryCall} from './helpers/fake-query.js';
+import {makeTempRepo} from './helpers/temp-repo.js';
+
+const cleanup: string[] = [];
+
+after(async () => {
+  for (const dir of cleanup) {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+const STATIC_COMMAND = 'test ! -f bad.txt';
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function setup(): Promise<{repo: string; home: string}> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
+  cleanup.push(repo, home);
+  await mkdir(path.join(home, 'repos'));
+  await writeFile(
+    path.join(home, 'repos', 'target.json'),
+    JSON.stringify({
+      repo,
+      checks: [{name: 'no-bad', command: STATIC_COMMAND, fix: 'true'}],
+    }),
+  );
+  return {repo, home};
+}
+
+function request(
+  repo: string,
+  limits: PipelineRequest['limits'] = {maxRounds: 3},
+): PipelineRequest {
+  return {
+    task: {
+      id: 'greet',
+      title: 'Add greeting',
+      goal: 'Write a greeting file',
+      acceptanceCriteria: ['hello.txt exists'],
+      scope: {include: ['**']},
+    },
+    repo: {path: repo, baseRef: 'main'},
+    limits,
+  };
+}
+
+function isReview(call: QueryCall): boolean {
+  const prompt = call.options?.systemPrompt;
+  return (
+    typeof prompt === 'object' &&
+    !Array.isArray(prompt) &&
+    prompt.type === 'preset' &&
+    prompt.append === REVIEW_SYSTEM_PROMPT
+  );
+}
+
+function implemented(
+  overrides: Partial<ImplementationResponse> = {},
+): Partial<SDKResultMessage> {
+  return {
+    session_id: 'impl-sess',
+    structured_output: {
+      status: 'complete',
+      summary: 'done',
+      responses: [],
+      testsRun: [],
+      blockers: [],
+      ...overrides,
+    },
+  } as Partial<SDKResultMessage>;
+}
+
+function reviewed(
+  output: Partial<ReviewAgentOutput>,
+  session = 'review-sess',
+): Partial<SDKResultMessage> {
+  return {
+    session_id: session,
+    structured_output: {findings: [], priorStatus: [], ...output},
+  } as Partial<SDKResultMessage>;
+}
+
+const blocking: Omit<Finding, 'id'> = {
+  severity: 'blocking',
+  category: 'correctness',
+  file: 'hello.txt',
+  claim: 'Greeting is wrong',
+  evidence: 'hello.txt says bye',
+};
+
+function nit(claim: string): Omit<Finding, 'id'> {
+  return {
+    severity: 'nit',
+    category: 'style',
+    file: 'hello.txt',
+    claim,
+    evidence: 'hello.txt:1',
+  };
+}
+
+async function writeGreeting(call: QueryCall, text = 'hello\n') {
+  await writeFile(path.join(call.options!.cwd!, 'hello.txt'), text);
+}
+
+void test('approves in round 1 and commits the written file', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.branch, 'factory/greet');
+  assert.equal(response.rounds.length, 1);
+  assert.equal(response.worktreePath, path.join(home, 'work', response.runId));
+  assert.ok(response.commit);
+  const files = await git(response.worktreePath, [
+    'show',
+    '--name-only',
+    '--format=',
+    response.commit,
+  ]);
+  assert.deepEqual(files.trim().split('\n'), ['hello.txt']);
+  const message = await git(response.worktreePath, [
+    'log',
+    '-1',
+    '--format=%B',
+    response.commit,
+  ]);
+  assert.equal(message.trim(), `Add greeting\n\nfactory run ${response.runId}`);
+  assert.ok(
+    await exists(path.join(home, 'runs', response.runId, 'response.json')),
+  );
+  assert.ok(
+    await exists(path.join(home, 'runs', response.runId, 'state.json')),
+  );
+  assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
+});
+
+void test('passes only check commands to the review permission', async () => {
+  const {repo, home} = await setup();
+  const decisions: string[] = [];
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      const canUse = call.options!.canUseTool!;
+      for (const command of [STATIC_COMMAND, 'true']) {
+        const result = await canUse(
+          'Bash',
+          {command},
+          {
+            signal: new AbortController().signal,
+            toolUseID: 'tu-1',
+            requestId: 'r-1',
+          },
+        );
+        decisions.push(`${command}:${result?.behavior}`);
+      }
+      return reviewed({});
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  await runPipeline(request(repo), {queryFn: fake, factoryHome: home});
+  assert.deepEqual(decisions, [`${STATIC_COMMAND}:allow`, 'true:deny']);
+});
+
+void test('resolves a blocking finding in round 2', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return reviews === 1
+        ? reviewed({findings: [blocking]}, 'review-1')
+        : reviewed(
+            {priorStatus: [{findingId: 'F1', status: 'resolved'}]},
+            'review-2',
+          );
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 2);
+  assert.deepEqual(response.openFindings, []);
+  const implCalls = fake.calls.filter(call => !isReview(call));
+  const reviewCalls = fake.calls.filter(isReview);
+  assert.equal(implCalls[0].options?.resume, undefined);
+  assert.equal(implCalls[1].options?.resume, 'impl-sess');
+  assert.equal(reviewCalls[1].options?.resume, undefined);
+  const round2 = response.rounds[1];
+  assert.deepEqual(
+    round2.implementation.request.findingsToAddress.map(f => f.id),
+    ['F1'],
+  );
+  assert.deepEqual(round2.implementation.request.failedChecks, []);
+  assert.deepEqual(
+    round2.review?.request.priorFindings.map(f => f.id),
+    ['F1'],
+  );
+  assert.equal(response.rounds[0].review?.response.findings[0].id, 'F1');
+});
+
+void test('sends disputed notes to the next review', async () => {
+  const {repo, home} = await setup();
+  let impls = 0;
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return reviews === 1
+        ? reviewed({findings: [blocking]})
+        : reviewed({priorStatus: [{findingId: 'F1', status: 'withdrawn'}]});
+    }
+    impls += 1;
+    await writeGreeting(call);
+    return impls === 1
+      ? implemented()
+      : implemented({
+          responses: [
+            {findingId: 'F1', action: 'disputed', note: 'it says hello'},
+          ],
+        });
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.deepEqual(response.rounds[1].review?.request.disputes, [
+    {findingId: 'F1', note: 'it says hello'},
+  ]);
+});
+
+void test('retries a failed static check once within the round', async () => {
+  const {repo, home} = await setup();
+  let impls = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    impls += 1;
+    const cwd = call.options!.cwd!;
+    if (impls === 1) {
+      await writeFile(path.join(cwd, 'bad.txt'), 'bad\n');
+    } else {
+      await unlink(path.join(cwd, 'bad.txt'));
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 1);
+  const round = response.rounds[0];
+  assert.equal(round.staticCheck.response.passed, false);
+  assert.ok(round.staticRetry);
+  assert.equal(round.staticRetry.staticCheck.response.passed, true);
+  assert.equal(round.staticRetry.implementation.request.round, 1);
+  assert.deepEqual(
+    round.staticRetry.implementation.request.failedChecks.map(c => c.name),
+    ['no-bad'],
+  );
+  const implCalls = fake.calls.filter(call => !isReview(call));
+  assert.equal(implCalls[1].options?.resume, 'impl-sess');
+  assert.ok(round.review);
+});
+
+void test('a second static failure uses the round without review', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+    return implemented();
+  });
+  const response = await runPipeline(request(repo, {maxRounds: 2}), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'max_rounds');
+  assert.equal(response.rounds.length, 2);
+  assert.equal(fake.calls.filter(isReview).length, 0);
+  assert.equal(response.rounds[0].review, undefined);
+  assert.deepEqual(
+    response.rounds[1].implementation.request.failedChecks.map(c => c.name),
+    ['no-bad'],
+  );
+});
+
+void test('stops at max rounds with the open finding', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return reviews === 1
+        ? reviewed({findings: [blocking]})
+        : reviewed({priorStatus: [{findingId: 'F1', status: 'unresolved'}]});
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo, {maxRounds: 2}), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'max_rounds');
+  assert.equal(response.commit, undefined);
+  assert.equal(response.rounds.length, 2);
+  assert.deepEqual(
+    response.openFindings.map(f => f.id),
+    ['F1'],
+  );
+  const log = await git(response.worktreePath, ['log', '--format=%s']);
+  assert.deepEqual(log.trim().split('\n'), ['Initial commit']);
+});
+
+void test('collects nits from every round and never sends them back', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return reviews === 1
+        ? reviewed({findings: [blocking, nit('first nit')]})
+        : reviewed({
+            findings: [nit('second nit')],
+            priorStatus: [{findingId: 'F1', status: 'resolved'}],
+          });
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.deepEqual(
+    response.nits.map(f => f.claim),
+    ['first nit', 'second nit'],
+  );
+  for (const round of response.rounds) {
+    for (const finding of round.implementation.request.findingsToAddress) {
+      assert.equal(finding.severity, 'blocking');
+    }
+  }
+  assert.ok(!fake.calls.some(call => call.prompt.includes('first nit')));
+});
+
+void test('a blocked implementation ends the run without review', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    return implemented({status: 'blocked', blockers: ['no access']});
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.equal(response.commit, undefined);
+  assert.equal(fake.calls.filter(isReview).length, 0);
+});
+
+void test('an agent out of budget ends the run as budget_exceeded', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(() => ({
+    subtype: 'error_max_budget_usd',
+    errors: [],
+    session_id: 'impl-sess',
+    total_cost_usd: 0.5,
+  }));
+  const response = await runPipeline(
+    request(repo, {maxRounds: 3, maxBudgetUsd: 0.5}),
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'budget_exceeded');
+  assert.ok(Math.abs(response.totalCostUsd - 0.5) < 1e-9);
+  assert.equal(response.commit, undefined);
+});
+
+void test('an existing factory branch ends the run before any work', async () => {
+  const {repo, home} = await setup();
+  await git(repo, ['branch', 'factory/greet']);
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.match(response.error ?? '', /factory\/greet already exists/);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+  assert.ok(
+    await exists(path.join(home, 'runs', response.runId, 'response.json')),
+  );
+});
+
+void test('passes the remaining budget to each call', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return {
+        ...reviewed(reviews === 1 ? {findings: [blocking]} : {}),
+        total_cost_usd: 0.4,
+      };
+    }
+    await writeGreeting(call);
+    return {...implemented(), total_cost_usd: 0.4};
+  });
+  const response = await runPipeline(
+    request(repo, {maxRounds: 3, maxBudgetUsd: 1}),
+    {queryFn: fake, factoryHome: home},
+  );
+  const budgets = fake.calls.map(call => call.options?.maxBudgetUsd ?? NaN);
+  assert.ok(Math.abs(budgets[0] - 1) < 1e-9);
+  assert.ok(Math.abs(budgets[1] - 0.6) < 1e-9);
+  assert.ok(Math.abs(budgets[2] - 0.2) < 1e-9);
+  assert.equal(fake.calls.length, 3);
+  assert.equal(response.outcome, 'budget_exceeded');
+  assert.ok(Math.abs(response.totalCostUsd - 1.2) < 1e-9);
+});
+
+void test('a review that writes to the worktree ends the run as error', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      await writeFile(path.join(call.options!.cwd!, 'sneaky.txt'), 'x\n');
+      return reviewed({});
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'review agent modified the worktree');
+  assert.equal(response.commit, undefined);
+  assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
+});
+
+void test('a thrown agent error ends the run as error with state saved', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'network down');
+  assert.equal(response.rounds.length, 1);
+  const state = JSON.parse(
+    await readFile(
+      path.join(home, 'runs', response.runId, 'state.json'),
+      'utf8',
+    ),
+  );
+  assert.equal(state.step, 'review');
+  assert.equal(state.error, 'network down');
+});
+
+void test('a failing setup command ends the run as error', async () => {
+  const {repo, home} = await setup();
+  await writeFile(
+    path.join(home, 'repos', 'target.json'),
+    JSON.stringify({
+      repo,
+      setup: ['exit 3'],
+      checks: [{name: 'no-bad', command: STATIC_COMMAND}],
+    }),
+  );
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.match(response.error ?? '', /exit 3/);
+  assert.equal(fake.calls.length, 0);
+});

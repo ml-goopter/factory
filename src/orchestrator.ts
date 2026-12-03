@@ -1,0 +1,157 @@
+import path from 'node:path';
+
+import {AgentRunError} from './agent.js';
+import type {QueryFn} from './agent.js';
+import {PipelineRequestSchema} from './contracts.js';
+import type {PipelineRequest, PipelineResponse, RunState} from './contracts.js';
+import {emptyLedger} from './decide.js';
+import {branchExists, createWorktree} from './git.js';
+import {
+  branchName,
+  buildResponse,
+  decideStep,
+  implementationStep,
+  reviewStep,
+  staticCheckStep,
+} from './orchestrator-steps.js';
+import type {Ending, StepContext} from './orchestrator-steps.js';
+import {loadRepoProfile, resolveChecks} from './repo-profiles.js';
+import {newRunId, saveResponse, saveState} from './run-store.js';
+import {runSetup} from './static-check.js';
+
+export interface PipelineDeps {
+  queryFn: QueryFn;
+  factoryHome: string;
+  now?: () => Date;
+}
+
+function runsDir(deps: PipelineDeps): string {
+  return path.resolve(deps.factoryHome, 'runs');
+}
+
+function reposDir(deps: PipelineDeps): string {
+  return path.resolve(deps.factoryHome, 'repos');
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function prepare(
+  state: RunState,
+  deps: PipelineDeps,
+): Promise<string | undefined> {
+  const {task, repo} = state.request;
+  try {
+    const profile = await loadRepoProfile(reposDir(deps), repo.path);
+    resolveChecks(task, profile);
+    const branch = branchName(task);
+    if (await branchExists(repo.path, branch)) {
+      return `branch ${branch} already exists in ${repo.path}; delete it or use a new task id`;
+    }
+    await createWorktree(
+      path.resolve(repo.path),
+      repo.baseRef,
+      branch,
+      state.worktreePath,
+    );
+    const outcomes = await runSetup(state.worktreePath, profile.setup ?? []);
+    const failed = outcomes.find(outcome => outcome.exitCode !== 0);
+    if (failed) {
+      return `setup command failed: ${failed.command} (exit ${failed.exitCode})\n${failed.outputTail}`;
+    }
+    return undefined;
+  } catch (error) {
+    return messageOf(error);
+  }
+}
+
+export async function runPipeline(
+  request: PipelineRequest,
+  deps: PipelineDeps,
+): Promise<PipelineResponse> {
+  const parsed = PipelineRequestSchema.parse(request);
+  const runId = newRunId(deps.now?.());
+  const state: RunState = {
+    runId,
+    request: parsed,
+    worktreePath: path.resolve(deps.factoryHome, 'work', runId),
+    round: 1,
+    step: 'implementation',
+    rounds: [],
+    spentUsd: 0,
+    ledger: emptyLedger(),
+  };
+  const problem = await prepare(state, deps);
+  if (problem !== undefined) {
+    state.error = problem;
+    const response = buildResponse(state, {outcome: 'error'});
+    await saveResponse(runsDir(deps), response);
+    return response;
+  }
+  await saveState(runsDir(deps), state);
+  return continueRun(state, deps);
+}
+
+async function advance(ctx: StepContext): Promise<Ending | undefined> {
+  switch (ctx.state.step) {
+    case 'implementation':
+      return implementationStep(ctx);
+    case 'static_check':
+      return staticCheckStep(ctx);
+    case 'review':
+      return reviewStep(ctx);
+    case 'decide':
+      return decideStep(ctx);
+    case 'done':
+      throw new Error(`Run ${ctx.state.runId} is already done`);
+  }
+}
+
+async function finish(
+  ctx: StepContext,
+  ending: Ending,
+  step?: RunState['step'],
+): Promise<PipelineResponse> {
+  const response = buildResponse(ctx.state, ending);
+  if (step) ctx.state.step = step;
+  await saveState(ctx.runsDir, ctx.state);
+  await saveResponse(ctx.runsDir, response);
+  return response;
+}
+
+export async function continueRun(
+  state: RunState,
+  deps: PipelineDeps,
+): Promise<PipelineResponse> {
+  const ctx: StepContext = {
+    state,
+    queryFn: deps.queryFn,
+    runsDir: runsDir(deps),
+    checks: [],
+  };
+  let ending: Ending | undefined;
+  try {
+    const {task, repo} = state.request;
+    const profile = await loadRepoProfile(reposDir(deps), repo.path);
+    ctx.checks = resolveChecks(task, profile);
+    while (!ending) {
+      ending = await advance(ctx);
+    }
+    delete state.error;
+  } catch (error) {
+    if (error instanceof AgentRunError) state.spentUsd += error.costUsd;
+    if (
+      error instanceof AgentRunError &&
+      error.subtype === 'error_max_budget_usd'
+    ) {
+      delete state.error;
+      ending = {outcome: 'budget_exceeded'};
+    } else {
+      state.error = messageOf(error);
+      ending = {outcome: 'error'};
+    }
+    return finish(ctx, ending);
+  }
+  return finish(ctx, ending, 'done');
+}

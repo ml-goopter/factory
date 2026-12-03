@@ -279,6 +279,7 @@ export const PipelineResponseSchema = z
     nits: z.array(FindingSchema),
     rounds: z.array(RoundSchema),
     totalCostUsd: z.number(),
+    error: z.string().optional(),
   })
   .strict();
 export type PipelineResponse = z.infer<typeof PipelineResponseSchema>;
@@ -308,6 +309,7 @@ export const RunStateSchema = z
     rounds: z.array(RoundSchema),
     spentUsd: z.number(),
     ledger: FindingLedgerSchema,
+    error: z.string().optional(),
   })
   .strict();
 export type RunState = z.infer<typeof RunStateSchema>;
