@@ -137,8 +137,19 @@ repo reports git's own error instead.
 
 ```sh
 factory run request.json
+factory run request.json --run-id 20261203T120000-1a2b3c
 factory resume 20261203T120000-1a2b3c
+factory serve-mcp
 ```
+
+`factory run` makes a new run ID, or takes the one given with `--run-id`.
+A given ID must have the run ID form (UTC time plus 6 hex digits), else the
+run fails with `Error: Invalid run ID <runId>`. A run ID that already has a
+`state.json` or `response.json` fails with `Error: Run <runId> already
+exists`. `repo.path` must be absolute; `factory run` and `factory resume`
+refuse a relative one with `Error: repo.path must be absolute`, because a
+resume started from another directory would resolve it differently.
+`factory serve-mcp` starts the MCP server (see below).
 
 Without a linked `bin`, use `npm start -- run request.json`. npm runs the
 script from the package root, so a relative request path and the
@@ -152,7 +163,10 @@ outcome `error` and an `error` field. A thrown error, such as a bad request
 file or an unknown run id, prints `Error: <message>` instead of JSON.
 
 `factory resume <runId>` continues a run from the step where it stopped. A
-finished run prints its saved response. A run that failed during setup (no
+finished run prints its saved response. When the run is not done and has a
+`response.json` (for example after an `error` outcome), resume moves it to
+`runs/<runId>/history/response-<n>.json` before it continues, so a resumed
+run has no stale result while it runs. A run that failed during setup (no
 profile, base ref not found, branch exists, setup command failed) cannot be
 resumed. When the implementation call ends with an SDK result error, or
 the stream ends with no result message (`no_result`), and the run has no
@@ -192,13 +206,146 @@ The factory root is `FACTORY_HOME`, or the current directory when it is not
 set.
 
 - `repos/` holds the repo profiles.
+- `runs/<runId>/request.json` is the request the run started from.
 - `runs/<runId>/state.json` is the run state, saved after every step.
 - `runs/<runId>/response.json` is the final response.
+- `runs/<runId>/pid` is the run lock, present while a process runs the run.
+- `runs/<runId>/log.txt` holds the output of a run started through the MCP
+  server.
+- `runs/<runId>/cancelled.json` (`{"at": <ISO time>}`) is written by
+  `cancel_pipeline`.
+- `runs/<runId>/history/response-<n>.json` holds earlier responses, moved
+  there on resume.
 - `work/<runId>` is the git worktree for the run, on branch
   `factory/<task.id>`.
 
-`runs/` and `work/` are git-ignored. factory does not remove worktrees; use
-`git worktree remove` in the target repo when done.
+`runs/` and `work/` are git-ignored. factory does not remove worktrees,
+including those of runs started through the MCP server; use the
+`git worktree remove` and `git branch -D` commands above in the target repo
+when done.
+
+## Run lock
+
+`factory run` and `factory resume` take a lock on the run before doing
+anything: `runs/<runId>/pid` holds the process ID, the run ID and the
+process start time. The lock counts as live only while that process exists
+and still has the same start time, so a reused process ID is treated as
+stale and its file is replaced. While a live lock exists, a second
+`factory run --run-id` or `factory resume` for the same run fails with
+`Error: Run <runId> is already running`.
+
+The lock is removed when the process exits. On SIGTERM or SIGINT the
+process kills the setup, fix and check commands it started, removes the
+lock and exits with code 130. Nothing writes `state.json` or `response.json`
+then, so the run stays at its last saved step and can be resumed.
+
+## MCP server
+
+`factory serve-mcp` runs an MCP server on stdio, so a Claude Code session
+can start runs, check on them, read their results and stop them without
+waiting on one long shell command. The server never runs the loop itself:
+each run is a detached `factory run` or `factory resume` process, so it keeps
+going after the session closes, and any later session can check on it. The
+server keeps no run state in memory; every answer comes from the run files
+and process checks.
+
+Build factory first (`npm run build`), then add an entry to the target
+repo's `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "factory": {
+      "command": "node",
+      "args": ["/abs/path/factory/build/src/cli.js", "serve-mcp"],
+      "env": {"FACTORY_HOME": "/abs/path/factory"}
+    }
+  }
+}
+```
+
+Every session that uses the same `FACTORY_HOME` sees the same runs.
+
+### Tools
+
+Errors come back as MCP tool errors with a plain message.
+
+- `start_pipeline({request})` returns `{runId, branch, worktreePath}`.
+  `request` is a request as in [Request file](#request-file). The server
+  checks it against the request schema (the error lists the problems),
+  refuses a relative `repo.path` with `repo.path must be absolute`, checks
+  the run cap, makes a run ID, writes `runs/<runId>/request.json` and starts
+  `factory run <request.json> --run-id <runId>` with its output appended to
+  `runs/<runId>/log.txt`. `branch` is `factory/<task.id>` and
+  `worktreePath` is `<FACTORY_HOME>/work/<runId>`. Setup errors (no
+  profile, branch exists, unknown base ref) are not checked here; they show
+  up through `pipeline_status` and `pipeline_result`.
+- `pipeline_status({runId})` returns `{runId, status, step?, round?,
+  spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?}`.
+  `openFindings` lists the open blocking findings and `nits` is a count.
+  `status` is decided in this order:
+  1. `running`: the run lock is live. `step` is the step from `state.json`,
+     or `starting` before it exists.
+  2. `finished`: `response.json` exists. `outcome` and `error` come from
+     it. `resumable` is true when `state.json` exists and is not `done`.
+  3. `cancelled` or `stopped`: `state.json` exists and is not `done`, and
+     no process holds the lock. `cancelled` when `cancelled.json` is newer
+     than `state.json`, else `stopped` (the process died or was killed
+     without `cancel_pipeline`). Both are resumable.
+  4. `failed_to_start`: the run folder has no `state.json` or
+     `response.json`. Not resumable. `logTail` holds the last 20 lines of
+     `log.txt` when it exists.
+
+  An unknown run ID is the error `Run <runId> not found`.
+- `pipeline_result({runId})` returns the `PipelineResponse` from
+  `response.json`. A run that is `running`, `stopped` or `cancelled`, or
+  has no `response.json`, is the error `Run <runId> has not finished`.
+- `cancel_pipeline({runId})` returns `{runId, cancelled: true}`. See
+  [Cancel](#cancel). A run with no live lock is the error
+  `Run <runId> is not running`.
+- `resume_pipeline({runId})` returns `{runId}`. A running run is the
+  error `Run <runId> is already running`. A run that is done, or has no
+  `state.json` (it failed during setup), is the error
+  `Run <runId> cannot be resumed (<status>)`. The run cap applies. Then it
+  moves an existing `response.json` to `history/response-<n>.json` and
+  starts `factory resume <runId>` detached, with its output appended to
+  `log.txt`.
+- `list_runs({limit?})` returns runs newest first, `limit` 1 to 100,
+  default 20. Each entry is `{runId, taskId?, title?, status, step?,
+  outcome?}`; the task fields come from `request.json`, or from
+  `state.json` for runs made before `request.json` existed.
+
+### Run cap
+
+`FACTORY_MAX_RUNS` caps the runs that hold a live lock across every session
+using the same `FACTORY_HOME`. The default is 20; a value that is not a
+positive integer falls back to 20. Set it in the `env` of the `.mcp.json`
+entry. `start_pipeline` and `resume_pipeline` refuse a run at the cap with
+`Too many runs (<n> running, cap <cap>)`; nothing is queued. The check
+counts lock files, so two starts at the same moment can go one over the
+cap. Runs started with `factory run` by hand count toward the cap but are
+not limited by it.
+
+### Cancel
+
+`cancel_pipeline` stops the run now, like a crash. It writes
+`runs/<runId>/cancelled.json` and sends SIGTERM to the run's process group,
+then returns without waiting. The run process kills its setup, fix and
+check commands, removes its lock and exits with code 130; the agent process
+gets the SIGTERM directly. If a later `pipeline_status` or
+`cancel_pipeline` call finds the lock still live more than 10 seconds after
+`cancelled.json` was written, it sends SIGKILL to the group.
+
+- The run keeps its last saved step and shows as `cancelled`. Resume it
+  with `resume_pipeline` or `factory resume <runId>`.
+- The cost of the agent call that was interrupted is not counted, because
+  the SDK reports cost only in its final result message.
+- A run cancelled during implementation before its first session ID was
+  saved resumes in a fresh session on a partly edited worktree.
+- A run cancelled during setup (before `state.json` exists) cannot be
+  resumed and shows as `failed_to_start`. It can leave the branch and a
+  worktree behind; remove them with the commands under
+  [Commands](#commands), or start a new run with a new task id.
 
 ## Agent sessions
 
