@@ -228,3 +228,47 @@ void test('git rejects with stderr on failure', async () => {
     /unknown revision|ambiguous argument/,
   );
 });
+
+async function lockRepo(): Promise<{repo: string; sha: string; lock: string}> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo, `${repo}-wt`);
+  const sha = await resolveCommit(repo, 'main');
+  const refsDir = path.join(repo, '.git', 'refs', 'heads', 'factory');
+  await mkdir(refsDir, {recursive: true});
+  const lock = path.join(refsDir, 't1.lock');
+  await writeFile(lock, '');
+  return {repo, sha, lock};
+}
+
+void test('createWorktree retries while a ref lock exists', async () => {
+  const {repo, sha, lock} = await lockRepo();
+  const timer = setTimeout(() => {
+    void rm(lock, {force: true});
+  }, 250);
+  try {
+    await createWorktree(repo, sha, 'factory/t1', `${repo}-wt`);
+  } finally {
+    clearTimeout(timer);
+  }
+  assert.equal(await branchExists(repo, 'factory/t1'), true);
+});
+
+void test('createWorktree gives up after the retries', async () => {
+  const {repo, sha} = await lockRepo();
+  const started = Date.now();
+  await assert.rejects(
+    createWorktree(repo, sha, 'factory/t1', `${repo}-wt`),
+    /\.lock/,
+  );
+  assert.ok(Date.now() - started >= 1400);
+});
+
+void test('non-lock errors are not retried', async () => {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo, `${repo}-wt`);
+  const started = Date.now();
+  await assert.rejects(
+    createWorktree(repo, '0'.repeat(40), 'factory/t1', `${repo}-wt`),
+  );
+  assert.ok(Date.now() - started < 150);
+});
