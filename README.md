@@ -7,17 +7,39 @@ Each round:
 
 1. An implementation agent edits a git worktree to do the task. It never
    commits.
-2. The static checks from the repo profile run in the worktree. Fix commands
-   run first. If a check fails, or a file outside the task scope changed, the
-   implementation agent gets one free retry in the same round.
+2. factory checks the change set against the task scope. If a file outside
+   the scope changed, no check command runs and the step fails. Otherwise the
+   static checks from the repo profile run in the worktree, fix commands
+   first. If the scope or a check fails, the implementation agent gets one
+   free retry in the same round. If the checks pass but the worktree has no
+   changes, the run ends with `error` (`implementation made no changes`).
 3. A read-only review agent reviews the diff and reports findings. Blocking
    findings go back to the implementation agent in the next round. Nits never
    go back; they are listed in the response.
 4. factory decides: approve, start the next round, or stop.
 
-On approval factory commits the worktree to the branch `factory/<task.id>`.
+On approval factory commits the worktree to the branch `factory/<task.id>`
+with `git commit --no-verify`, so the repo's commit hooks do not run. It
+first checks that the worktree still matches the diff the static check saw.
 The run stops with `blocked`, `max_rounds`, `budget_exceeded` or `error`
 otherwise.
+
+## Sandboxing
+
+- The implementation agent runs Bash in the Claude Code sandbox with no
+  unsandboxed escape. Sandboxed Bash runs without asking; edits are allowed
+  inside the worktree only. Anything else that would ask for permission is
+  denied.
+- The review agent runs Bash in the same sandbox, and every command that
+  needs approval goes through factory's permission check: read-only git
+  commands, the commands the implementation agent listed in `testsRun`, and
+  the profile's check commands. Claude Code approves commands it classifies
+  as read-only without asking factory, and `Read` can read outside the
+  worktree. factory compares the worktree before and after the review and
+  ends the run with `error` if it changed.
+- Setup, fix and check commands run unsandboxed in the worktree. They run
+  only when every changed file is inside the task scope, but an in-scope
+  change to a file a check executes still runs.
 
 ## Setup
 
@@ -40,15 +62,17 @@ profile whose `repo` resolves to the request's `repo.path`.
   "checks": [
     {"name": "typecheck", "command": "npx tsc --noEmit"},
     {"name": "lint", "command": "npx gts lint", "fix": "npx gts fix"},
-    {"name": "test", "command": "npm test", "when": ["src/**", "test/**"], "timeoutMs": 600000}
+    {"name": "eslint", "command": "npx eslint src test", "when": ["src/**"]}
   ]
 }
 ```
 
 - `setup` runs once in a new worktree, before the first agent call.
-- The profile or the task must give at least one check. `fix` runs before `command`. `when` limits a
-  check to change sets that touch a matching file. `timeoutMs` defaults to
-  300000. `env` adds environment variables.
+- Checks are static: type checks, linters, formatters. The review agent
+  reruns the tests the implementation agent ran.
+- The profile or the task must give at least one check. `fix` runs before
+  `command`. `when` limits a check to change sets that touch a matching file.
+  `timeoutMs` defaults to 300000. `env` adds environment variables.
 - Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND` and
   `FACTORY_CHANGED_FILES` (a file with one changed path per line).
 - A task's own `checks` replace the profile's checks.
@@ -88,7 +112,9 @@ factory run request.json
 factory resume 20261203T120000-1a2b3c
 ```
 
-Without a linked `bin`, use `npm start -- run request.json`. npm runs the script from the package root, so a relative request path and the `FACTORY_HOME` fallback resolve there.
+Without a linked `bin`, use `npm start -- run request.json`. npm runs the
+script from the package root, so a relative request path and the
+`FACTORY_HOME` fallback resolve there.
 
 Both commands print the `PipelineResponse` as JSON. The exit code is 0 when
 the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
@@ -99,8 +125,19 @@ id, prints `Error: <message>` instead of JSON.
 
 `factory resume <runId>` continues a run from the step where it stopped. A
 finished run prints its saved response. A run that failed during setup (no
-profile, branch exists, setup command failed) cannot be resumed. When the
-review guard reports `review agent modified the worktree`, start a new run.
+profile, branch exists, setup command failed) cannot be resumed. A run that
+failed inside the implementation call resumes the same agent session.
+
+When the guard reports `review agent modified the worktree` or `worktree
+changed since the static check`, the run cannot finish: resume stops at the
+same guard. Remove the run's worktree and branch, then start a new run:
+
+```sh
+git -C <repo> worktree remove --force <factoryHome>/work/<runId>
+git -C <repo> branch -D factory/<task.id>
+```
+
+Or start a new run with a new task id.
 
 ## Where things go
 
