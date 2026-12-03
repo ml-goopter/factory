@@ -9,7 +9,11 @@ import type {
   PipelineResponse,
   RunState,
 } from '../src/contracts.js';
-import {acquireRunLock, releaseRunLockSync} from '../src/run-lock.js';
+import {
+  acquireRunLock,
+  processStartTime,
+  releaseRunLockSync,
+} from '../src/run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from '../src/run-status.js';
 
 const dirs: string[] = [];
@@ -333,4 +337,67 @@ void test('countLiveRuns counts only live locks', async () => {
     releaseRunLockSync(runsDir, ID_A);
   }
   assert.equal(await countLiveRuns(runsDir), 0);
+});
+
+async function putSpawned(
+  runsDir: string,
+  runId: string,
+  pid: number,
+  processStart?: string,
+): Promise<void> {
+  const start = processStart ?? (await processStartTime(pid));
+  assert.ok(start);
+  await put(runsDir, runId, 'spawned.json', {
+    pid,
+    processStart: start,
+    at: new Date().toISOString(),
+  });
+}
+
+void test('a just-spawned run with no lock and no state is running and starting', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'request.json', sampleRequest());
+  await putSpawned(runsDir, ID_A, process.pid);
+  const status = await readRunStatus(runsDir, ID_A);
+  assert.equal(status.status, 'running');
+  assert.equal(status.step, 'starting');
+  assert.equal(status.resumable, false);
+});
+
+void test('a just-spawned resume reports the state step and hides no outcome', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'state.json', sampleState(ID_A, 'review'));
+  await putSpawned(runsDir, ID_A, process.pid);
+  const status = await readRunStatus(runsDir, ID_A);
+  assert.equal(status.status, 'running');
+  assert.equal(status.step, 'review');
+  assert.equal(status.outcome, undefined);
+  assert.equal(status.resumable, false);
+});
+
+void test('a spawned.json with a dead pid or another start time is ignored', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'request.json', sampleRequest());
+  await putSpawned(runsDir, ID_A, process.pid, 'Mon Jan  1 00:00:00 2001');
+  await put(runsDir, ID_B, 'state.json', sampleState(ID_B, 'review'));
+  await put(runsDir, ID_B, 'spawned.json', {
+    pid: 99999999,
+    processStart: 'Mon Jan  1 00:00:00 2001',
+    at: new Date().toISOString(),
+  });
+  assert.equal((await readRunStatus(runsDir, ID_A)).status, 'failed_to_start');
+  assert.equal((await readRunStatus(runsDir, ID_B)).status, 'stopped');
+  assert.equal(await countLiveRuns(runsDir), 0);
+});
+
+void test('countLiveRuns counts a live spawned.json and a run with both once', async () => {
+  const runsDir = await tempRunsDir();
+  await putSpawned(runsDir, ID_A, process.pid);
+  await putSpawned(runsDir, ID_B, process.pid);
+  await acquireRunLock(runsDir, ID_B);
+  try {
+    assert.equal(await countLiveRuns(runsDir), 2);
+  } finally {
+    releaseRunLockSync(runsDir, ID_B);
+  }
 });

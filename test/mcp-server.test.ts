@@ -247,6 +247,40 @@ void test('start_pipeline writes request.json and spawns run with --run-id', asy
       logFile: path.join(dir, 'log.txt'),
     },
   ]);
+  const spawned = JSON.parse(
+    await readFile(path.join(dir, 'spawned.json'), 'utf8'),
+  ) as {pid: number; processStart: string; at: string};
+  assert.equal(spawned.pid, process.pid);
+  assert.equal(spawned.processStart, await processStartTime(process.pid));
+  assert.ok(!Number.isNaN(Date.parse(spawned.at)));
+});
+
+void test('parallel start_pipeline calls at cap 1 start exactly one run', async () => {
+  const home = await makeHome();
+  let spawned = 0;
+  const {client} = await connect(home, {
+    maxRuns: 1,
+    spawn: () => {
+      spawned += 1;
+      return spawnGroup('sleep 30');
+    },
+  });
+  const results = await Promise.all([
+    call(client, 'start_pipeline', {request: sampleRequest()}),
+    call(client, 'start_pipeline', {request: sampleRequest()}),
+  ]);
+  const refused = results.filter(result => result.isError === true);
+  assert.equal(refused.length, 1);
+  assert.equal(text(refused[0]), 'Too many runs (1 running, cap 1)');
+  assert.equal(spawned, 1);
+  const status = json(
+    await call(client, 'pipeline_status', {
+      runId: (json(results.find(r => r.isError !== true)!) as {runId: string})
+        .runId,
+    }),
+  ) as {status: string; step: string};
+  assert.equal(status.status, 'running');
+  assert.equal(status.step, 'starting');
 });
 
 void test('start_pipeline rejects an invalid request and creates no run folder', async () => {
@@ -374,6 +408,74 @@ void test('cancel_pipeline signals the pid when it does not lead a group', async
   await writeLock(home, RUN_ID, pid);
   const {client} = await connect(home);
   json(await call(client, 'cancel_pipeline', {runId: RUN_ID}));
+  assert.equal(await waitGone(pid, 2000), true);
+});
+
+async function writeSpawned(home: string, runId: string, pid: number) {
+  const processStart = await processStartTime(pid);
+  assert.ok(processStart);
+  await writeRunFile(home, runId, 'spawned.json', {
+    pid,
+    processStart,
+    at: new Date().toISOString(),
+  });
+}
+
+void test('cancel_pipeline signals a spawned run that has no lock yet', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('sleep 30');
+  await writeRunFile(home, RUN_ID, 'request.json', sampleRequest());
+  await writeSpawned(home, RUN_ID, pid);
+  const {client} = await connect(home);
+  assert.deepEqual(
+    json(await call(client, 'cancel_pipeline', {runId: RUN_ID})),
+    {runId: RUN_ID, cancelled: true},
+  );
+  assert.equal(await waitGone(pid, 2000), true);
+  assert.equal(
+    await exists(path.join(home, 'runs', RUN_ID, 'cancelled.json')),
+    true,
+  );
+});
+
+void test('cancel_pipeline ignores a spawned.json whose process is gone', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'request.json', sampleRequest());
+  await writeRunFile(home, RUN_ID, 'spawned.json', {
+    pid: process.pid,
+    processStart: 'Mon Jan  1 00:00:00 2001',
+    at: new Date().toISOString(),
+  });
+  const {client} = await connect(home);
+  const result = await call(client, 'cancel_pipeline', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} is not running`);
+});
+
+void test('pipeline_status escalates a spawned run with no lock to SIGKILL', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('trap "" TERM; sleep 30');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await writeSpawned(home, RUN_ID, pid);
+  const {client} = await connect(home, {sigkillAfterMs: 100});
+  json(await call(client, 'cancel_pipeline', {runId: RUN_ID}));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(isAlive(pid), true);
+  await call(client, 'pipeline_status', {runId: RUN_ID});
+  assert.equal(await waitGone(pid, 2000), true);
+});
+
+void test('a cancel sent before the lock still escalates once the lock is taken', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('trap "" TERM; sleep 30');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await writeSpawned(home, RUN_ID, pid);
+  const {client} = await connect(home, {sigkillAfterMs: 100});
+  json(await call(client, 'cancel_pipeline', {runId: RUN_ID}));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  await writeLock(home, RUN_ID, pid);
+  assert.equal(isAlive(pid), true);
+  await call(client, 'pipeline_status', {runId: RUN_ID});
   assert.equal(await waitGone(pid, 2000), true);
 });
 

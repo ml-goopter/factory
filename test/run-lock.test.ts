@@ -19,7 +19,10 @@ import {
   lockPath,
   processStartTime,
   readLiveLock,
+  readLiveSpawned,
+  recordSpawned,
   releaseRunLockSync,
+  spawnedPath,
 } from '../src/run-lock.js';
 
 const runId = '20261203T000000-abcdef';
@@ -200,4 +203,73 @@ void test('a lock naming another run is stale', async () => {
     processStart: start,
   });
   assert.equal(await readLiveLock(d, runId), undefined);
+});
+
+void test('recordSpawned writes pid, processStart and at', async () => {
+  const runsDir = await tempRunsDir();
+  const at = new Date('2026-12-03T12:00:00.000Z');
+  const spawned = await recordSpawned(runsDir, runId, process.pid, at);
+  const processStart = await processStartTime(process.pid);
+  assert.deepEqual(spawned, {
+    pid: process.pid,
+    processStart,
+    at: at.toISOString(),
+  });
+  assert.deepEqual(
+    JSON.parse(await readFile(spawnedPath(runsDir, runId), 'utf8')),
+    spawned,
+  );
+  assert.deepEqual(await readLiveSpawned(runsDir, runId), spawned);
+});
+
+void test('spawnedPath is runs/<runId>/spawned.json', () => {
+  assert.equal(
+    spawnedPath('/h/runs', runId),
+    path.join('/h/runs', runId, 'spawned.json'),
+  );
+});
+
+void test('recordSpawned skips a pid that is already gone', async () => {
+  const runsDir = await tempRunsDir();
+  assert.equal(
+    await recordSpawned(runsDir, runId, await deadPid(), new Date()),
+    undefined,
+  );
+  assert.equal(await exists(spawnedPath(runsDir, runId)), false);
+});
+
+void test('a spawned.json with a dead pid is not live', async () => {
+  const runsDir = await tempRunsDir();
+  await mkdir(path.join(runsDir, runId), {recursive: true});
+  await writeFile(
+    spawnedPath(runsDir, runId),
+    JSON.stringify({
+      pid: await deadPid(),
+      processStart: 'Mon Jan  1 00:00:00 2001',
+      at: new Date().toISOString(),
+    }),
+  );
+  assert.equal(await readLiveSpawned(runsDir, runId), undefined);
+});
+
+void test('a spawned.json with another start time is not live', async () => {
+  const runsDir = await tempRunsDir();
+  await mkdir(path.join(runsDir, runId), {recursive: true});
+  await writeFile(
+    spawnedPath(runsDir, runId),
+    JSON.stringify({
+      pid: process.pid,
+      processStart: 'Mon Jan  1 00:00:00 2001',
+      at: new Date().toISOString(),
+    }),
+  );
+  assert.equal(await readLiveSpawned(runsDir, runId), undefined);
+});
+
+void test('a missing or unparsable spawned.json is not live', async () => {
+  const runsDir = await tempRunsDir();
+  assert.equal(await readLiveSpawned(runsDir, runId), undefined);
+  await mkdir(path.join(runsDir, runId), {recursive: true});
+  await writeFile(spawnedPath(runsDir, runId), 'not json');
+  assert.equal(await readLiveSpawned(runsDir, runId), undefined);
 });

@@ -7,6 +7,8 @@ import {promisify} from 'node:util';
 
 import {z} from 'zod';
 
+import {writeJsonAtomic} from './run-store.js';
+
 const execFileAsync = promisify(execFile);
 
 export interface RunLock {
@@ -20,6 +22,22 @@ const RunLockSchema = z.object({
   runId: z.string(),
   processStart: z.string(),
 });
+
+export interface SpawnedProcess {
+  pid: number;
+  processStart: string;
+  at: string;
+}
+
+const SpawnedProcessSchema = z.object({
+  pid: z.number().int().positive(),
+  processStart: z.string(),
+  at: z.string(),
+});
+
+export function spawnedPath(runsDir: string, runId: string): string {
+  return path.join(runsDir, runId, 'spawned.json');
+}
 
 export function lockPath(runsDir: string, runId: string): string {
   return path.join(runsDir, runId, 'pid');
@@ -61,6 +79,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
+async function isSameProcess(
+  pid: number,
+  processStart: string,
+): Promise<boolean> {
+  if (!isAlive(pid)) {
+    return false;
+  }
+  return (await processStartTime(pid)) === processStart;
+}
+
 export async function readLiveLock(
   runsDir: string,
   runId: string,
@@ -72,11 +100,45 @@ export async function readLiveLock(
     return undefined;
   }
   const lock = parseLock(text, runId);
-  if (!lock || !isAlive(lock.pid)) {
+  return lock && (await isSameProcess(lock.pid, lock.processStart))
+    ? lock
+    : undefined;
+}
+
+export async function recordSpawned(
+  runsDir: string,
+  runId: string,
+  pid: number,
+  at: Date,
+): Promise<SpawnedProcess | undefined> {
+  const processStart = await processStartTime(pid);
+  if (processStart === undefined) {
     return undefined;
   }
-  const start = await processStartTime(lock.pid);
-  return start !== undefined && start === lock.processStart ? lock : undefined;
+  const spawned: SpawnedProcess = {pid, processStart, at: at.toISOString()};
+  await writeJsonAtomic(spawnedPath(runsDir, runId), spawned);
+  return spawned;
+}
+
+export async function readLiveSpawned(
+  runsDir: string,
+  runId: string,
+): Promise<SpawnedProcess | undefined> {
+  let spawned: SpawnedProcess;
+  try {
+    const parsed = SpawnedProcessSchema.safeParse(
+      JSON.parse(await readFile(spawnedPath(runsDir, runId), 'utf8')),
+    );
+    if (!parsed.success) {
+      return undefined;
+    }
+    spawned = parsed.data;
+  } catch {
+    return undefined;
+  }
+  return (await isSameProcess(spawned.pid, spawned.processStart))
+    ? spawned
+    : undefined;
 }
 
 async function writeLockFile(file: string, lock: RunLock): Promise<boolean> {

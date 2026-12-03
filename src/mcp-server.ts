@@ -10,8 +10,7 @@ import type {CallToolResult} from '@modelcontextprotocol/sdk/types.js';
 import {z} from 'zod';
 
 import {PipelineRequestSchema} from './contracts.js';
-import {readLiveLock} from './run-lock.js';
-import type {RunLock} from './run-lock.js';
+import {readLiveLock, readLiveSpawned, recordSpawned} from './run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from './run-status.js';
 import {
   archiveResponse,
@@ -100,17 +99,35 @@ function signalGroup(pid: number, signal: NodeJS.Signals): void {
   }
 }
 
+interface LiveProcess {
+  pid: number;
+  startedFile: string;
+}
+
+async function readLiveProcess(
+  runsDir: string,
+  runId: string,
+): Promise<LiveProcess | undefined> {
+  const lock = await readLiveLock(runsDir, runId);
+  const spawned = await readLiveSpawned(runsDir, runId);
+  if (spawned && (!lock || lock.pid === spawned.pid)) {
+    return {pid: spawned.pid, startedFile: 'spawned.json'};
+  }
+  return lock ? {pid: lock.pid, startedFile: 'pid'} : undefined;
+}
+
 async function cancelledAt(
   runsDir: string,
   runId: string,
+  live: LiveProcess,
 ): Promise<number | undefined> {
   const dir = runDir(runsDir, runId);
   const cancelTime = await mtimeMs(path.join(dir, 'cancelled.json'));
-  const lockTime = await mtimeMs(path.join(dir, 'pid'));
-  if (cancelTime === undefined || lockTime === undefined) {
+  const startTime = await mtimeMs(path.join(dir, live.startedFile));
+  if (cancelTime === undefined || startTime === undefined) {
     return undefined;
   }
-  if (cancelTime < lockTime) {
+  if (cancelTime < startTime) {
     return undefined;
   }
   try {
@@ -134,13 +151,20 @@ export function createFactoryServer(deps: McpDeps): McpServer {
 
   const escalate = async (
     runId: string,
-    lock: RunLock,
+    live: LiveProcess,
   ): Promise<number | undefined> => {
-    const at = await cancelledAt(runsDir, runId);
+    const at = await cancelledAt(runsDir, runId, live);
     if (at !== undefined && now().getTime() - at >= sigkillAfterMs) {
-      signalGroup(lock.pid, 'SIGKILL');
+      signalGroup(live.pid, 'SIGKILL');
     }
     return at;
+  };
+
+  let gate: Promise<unknown> = Promise.resolve();
+  const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
+    const result = gate.then(work);
+    gate = result.catch(() => undefined);
+    return result;
   };
 
   const requireCapacity = async (): Promise<void> => {
@@ -155,7 +179,8 @@ export function createFactoryServer(deps: McpDeps): McpServer {
   const spawnLogged = async (runId: string, args: string[]) => {
     const dir = runDir(runsDir, runId);
     await mkdir(dir, {recursive: true});
-    deps.spawn(args, path.join(dir, 'log.txt'));
+    const pid = deps.spawn(args, path.join(dir, 'log.txt'));
+    await recordSpawned(runsDir, runId, pid, now());
   };
 
   server.registerTool(
@@ -169,11 +194,14 @@ export function createFactoryServer(deps: McpDeps): McpServer {
       if (!path.isAbsolute(valid.repo.path)) {
         throw new Error('repo.path must be absolute');
       }
-      await requireCapacity();
-      const runId = newRunId(now());
-      await saveRequest(runsDir, runId, valid);
-      const requestFile = path.join(runDir(runsDir, runId), 'request.json');
-      await spawnLogged(runId, ['run', requestFile, '--run-id', runId]);
+      const runId = await oneAtATime(async () => {
+        await requireCapacity();
+        const id = newRunId(now());
+        await saveRequest(runsDir, id, valid);
+        const requestFile = path.join(runDir(runsDir, id), 'request.json');
+        await spawnLogged(id, ['run', requestFile, '--run-id', id]);
+        return id;
+      });
       return jsonResult({
         runId,
         branch: `factory/${valid.task.id}`,
@@ -191,9 +219,9 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
     async ({runId}) => {
       requireRunId(runId);
-      const lock = await readLiveLock(runsDir, runId);
-      if (lock) {
-        await escalate(runId, lock);
+      const live = await readLiveProcess(runsDir, runId);
+      if (live) {
+        await escalate(runId, live);
       }
       return jsonResult(await readRunStatus(runsDir, runId));
     },
@@ -224,18 +252,18 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
     async ({runId}) => {
       requireRunId(runId);
-      const lock = await readLiveLock(runsDir, runId);
-      if (!lock) {
+      const live = await readLiveProcess(runsDir, runId);
+      if (!live) {
         throw new Error(`Run ${runId} is not running`);
       }
-      const at = await escalate(runId, lock);
+      const at = await escalate(runId, live);
       if (at === undefined) {
         await writeJsonAtomic(
           path.join(runDir(runsDir, runId), 'cancelled.json'),
           {at: now().toISOString()},
         );
       }
-      signalGroup(lock.pid, 'SIGTERM');
+      signalGroup(live.pid, 'SIGTERM');
       return jsonResult({runId, cancelled: true});
     },
   );
@@ -249,16 +277,18 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
     async ({runId}) => {
       requireRunId(runId);
-      const status = await readRunStatus(runsDir, runId);
-      if (status.status === 'running') {
-        throw new Error(`Run ${runId} is already running`);
-      }
-      if (!status.resumable || status.step === 'done') {
-        throw new Error(`Run ${runId} cannot be resumed (${status.status})`);
-      }
-      await requireCapacity();
-      await archiveResponse(runsDir, runId);
-      await spawnLogged(runId, ['resume', runId]);
+      await oneAtATime(async () => {
+        const status = await readRunStatus(runsDir, runId);
+        if (status.status === 'running') {
+          throw new Error(`Run ${runId} is already running`);
+        }
+        if (!status.resumable || status.step === 'done') {
+          throw new Error(`Run ${runId} cannot be resumed (${status.status})`);
+        }
+        await requireCapacity();
+        await archiveResponse(runsDir, runId);
+        await spawnLogged(runId, ['resume', runId]);
+      });
       return jsonResult({runId});
     },
   );

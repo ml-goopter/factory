@@ -492,7 +492,7 @@ async function waitFor(
 void test('SIGTERM stops the run, its checks and its lock', async () => {
   const {repo, home} = await makeTarget('true');
   const slowScript = path.join(home, 'slow.sh');
-  await writeFile(slowScript, 'sleep 31.7\n');
+  await writeFile(slowScript, 'sleep 31.7\ntrue\n');
   await writeCheck(home, repo, `sh ${slowScript}`);
   const requestFile = await writeRequest(home, repo);
   const helper = fileURLToPath(

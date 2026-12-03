@@ -7,7 +7,7 @@ import type {
   PipelineResponse,
   RunState,
 } from './contracts.js';
-import {readLiveLock} from './run-lock.js';
+import {readLiveLock, readLiveSpawned} from './run-lock.js';
 import {
   isRunId,
   loadRequest,
@@ -117,6 +117,13 @@ function fromState(
   };
 }
 
+async function isLive(runsDir: string, runId: string): Promise<boolean> {
+  return (
+    (await readLiveLock(runsDir, runId)) !== undefined ||
+    (await readLiveSpawned(runsDir, runId)) !== undefined
+  );
+}
+
 export async function readRunStatus(
   runsDir: string,
   runId: string,
@@ -125,7 +132,7 @@ export async function readRunStatus(
     throw new Error(`Run ${runId} not found`);
   }
   const dir = runDir(runsDir, runId);
-  if (await readLiveLock(runsDir, runId)) {
+  if (await isLive(runsDir, runId)) {
     const state = await optionalState(runsDir, runId);
     return {
       ...fromState(runId, 'running', state, false),
@@ -238,8 +245,6 @@ export async function listRuns(
 
 export async function countLiveRuns(runsDir: string): Promise<number> {
   const ids = await runIds(runsDir);
-  const locks = await Promise.all(
-    ids.map(runId => readLiveLock(runsDir, runId)),
-  );
-  return locks.filter(lock => lock !== undefined).length;
+  const live = await Promise.all(ids.map(runId => isLive(runsDir, runId)));
+  return live.filter(Boolean).length;
 }
