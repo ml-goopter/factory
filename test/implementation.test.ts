@@ -168,3 +168,7 @@ void test('the system prompt covers the agent rules', () => {
     assert.ok(IMPLEMENTATION_SYSTEM_PROMPT.includes(phrase), phrase);
   }
 });
+
+void test('the implementation system prompt says .factory.json must not be changed', () => {
+  assert.match(IMPLEMENTATION_SYSTEM_PROMPT, /\.factory\.json/);
+});

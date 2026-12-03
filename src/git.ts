@@ -108,7 +108,12 @@ function isLockError(error: unknown): boolean {
   );
 }
 
+const REPO_PROFILE = '.factory.json';
+
 export function inScope(file: string, scope: Task['scope']): boolean {
+  if (file === REPO_PROFILE) {
+    return false;
+  }
   const included = scope.include.some(glob =>
     minimatch(file, glob, {dot: true}),
   );

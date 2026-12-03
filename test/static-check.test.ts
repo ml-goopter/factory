@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {readFile, rm, writeFile} from 'node:fs/promises';
+import {readFile, rename, rm, unlink, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
@@ -247,4 +247,68 @@ void test('runSetup stops at the first failing command', async () => {
     ],
   );
   assert.equal(existsSync(path.join(worktree, 'never')), false);
+});
+
+async function profileSetup(withProfile: boolean): Promise<string> {
+  const files: Record<string, string> = {
+    'src/a.ts': 'export const a = 1;\n',
+  };
+  if (withProfile) {
+    files['.factory.json'] = '{"checks": []}\n';
+  }
+  const repo = await makeTempRepo(files);
+  const worktree = `${repo}-wt`;
+  cleanup.push(repo, worktree, `${worktree}-markers`);
+  await createWorktree(repo, 'main', 'factory/t1', worktree);
+  return worktree;
+}
+
+async function assertProfileRejected(worktree: string): Promise<void> {
+  const outside = `${worktree}-markers`;
+  const response = await runStaticCheck(
+    request(worktree, [
+      {
+        name: 'lint',
+        command: `mkdir -p ${outside} && touch ${outside}/checked`,
+        fix: `mkdir -p ${outside} && touch ${outside}/fixed`,
+      },
+    ]),
+  );
+  assert.equal(response.passed, false);
+  assert.ok(response.changes.outOfScope.includes('.factory.json'));
+  const scope = response.outcomes.find(outcome => outcome.name === 'scope');
+  assert.ok(scope);
+  assert.match(scope.outputTail, /^\.factory\.json$/m);
+  assert.equal(existsSync(path.join(outside, 'checked')), false);
+  assert.equal(existsSync(path.join(outside, 'fixed')), false);
+}
+
+void test('adding .factory.json fails the scope check', async () => {
+  const worktree = await profileSetup(false);
+  await writeFile(path.join(worktree, '.factory.json'), '{"checks": []}\n');
+  await assertProfileRejected(worktree);
+});
+
+void test('modifying .factory.json fails the scope check', async () => {
+  const worktree = await profileSetup(true);
+  await writeFile(
+    path.join(worktree, '.factory.json'),
+    '{"checks": [{"name": "x", "command": "true"}]}\n',
+  );
+  await assertProfileRejected(worktree);
+});
+
+void test('deleting .factory.json fails the scope check', async () => {
+  const worktree = await profileSetup(true);
+  await unlink(path.join(worktree, '.factory.json'));
+  await assertProfileRejected(worktree);
+});
+
+void test('renaming .factory.json fails the scope check', async () => {
+  const worktree = await profileSetup(true);
+  await rename(
+    path.join(worktree, '.factory.json'),
+    path.join(worktree, 'profile.json'),
+  );
+  await assertProfileRejected(worktree);
 });

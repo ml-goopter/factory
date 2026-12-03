@@ -102,6 +102,15 @@ void test('inScope applies include and exclude globs', () => {
   assert.equal(inScope('README.md', scope), false);
 });
 
+void test('inScope rejects .factory.json even with include **', () => {
+  assert.equal(inScope('.factory.json', {include: ['**']}), false);
+  assert.equal(inScope('.factory.json', {include: ['.factory.json']}), false);
+});
+
+void test('inScope keeps sub/.factory.json under include **', () => {
+  assert.equal(inScope('sub/.factory.json', {include: ['**']}), true);
+});
+
 void test('inScope matches dotfiles', () => {
   assert.equal(inScope('.gitignore', {include: ['**']}), true);
   assert.equal(inScope('src/.env', {include: ['src/**']}), true);
