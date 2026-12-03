@@ -14,13 +14,21 @@ import {REVIEW_SYSTEM_PROMPT, renderReviewPrompt} from './prompts.js';
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 const REVIEW_TOOLS = [...READ_TOOLS, 'Bash'];
 const GIT_READ_PREFIXES = ['git diff', 'git show', 'git log', 'git status'];
-const SEPARATOR = /[;&|\n\r`<>]|\$\(/;
+const SHELL_META = /[;&|\n\r`<>]|\$\(/;
 const DENIED = 'Review is read-only';
+
+function writesOrExecutes(raw: string): boolean {
+  const arg = raw.replace(/['"\\]/g, '');
+  return (
+    arg === '--output' || arg.startsWith('--output=') || arg === '--ext-diff'
+  );
+}
 
 function bashAllowed(command: string, exact: Set<string>): boolean {
   const trimmed = command.trim();
   if (exact.has(trimmed)) return true;
-  if (SEPARATOR.test(trimmed)) return false;
+  if (SHELL_META.test(trimmed)) return false;
+  if (trimmed.split(/\s+/).some(writesOrExecutes)) return false;
   return GIT_READ_PREFIXES.some(
     prefix => trimmed === prefix || trimmed.startsWith(prefix + ' '),
   );

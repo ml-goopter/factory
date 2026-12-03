@@ -108,6 +108,12 @@ void test('reviewPermission denies writes, unlisted commands and chained command
     'git show $(rm -rf x)',
     'git log `rm -rf x`',
     'git difftool',
+    'git diff --output=src/cli.ts',
+    'git log --format=x --output x',
+    'git show --ext-diff',
+    "git log '--output=x'",
+    'git log --out""put x',
+    'git diff \\--ext-diff',
   ]) {
     assert.deepEqual(await decide('Bash', {command}), denied, command);
   }
