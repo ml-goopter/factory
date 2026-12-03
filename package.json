@@ -4,7 +4,6 @@
   "description": "Agent orchestration on the Claude Agent SDK",
   "scripts": {
     "build": "tsc",
-    "start": "node build/src/index.js",
     "dev": "tsc --watch",
     "typecheck": "tsc --noEmit",
     "lint": "gts lint",
