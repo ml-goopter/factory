@@ -111,7 +111,8 @@ function isLockError(error: unknown): boolean {
 const REPO_PROFILE = '.factory.json';
 
 export function inScope(file: string, scope: Task['scope']): boolean {
-  if (file === REPO_PROFILE) {
+  const lower = file.toLowerCase();
+  if (lower === REPO_PROFILE || lower.startsWith(`${REPO_PROFILE}/`)) {
     return false;
   }
   const included = scope.include.some(glob =>

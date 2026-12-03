@@ -107,6 +107,17 @@ void test('inScope rejects .factory.json even with include **', () => {
   assert.equal(inScope('.factory.json', {include: ['.factory.json']}), false);
 });
 
+void test('inScope rejects case variants and paths under .factory.json', () => {
+  for (const file of [
+    '.Factory.json',
+    '.FACTORY.JSON',
+    '.factory.json/x',
+    '.FACTORY.JSON/x',
+  ]) {
+    assert.equal(inScope(file, {include: ['**']}), false, file);
+  }
+});
+
 void test('inScope keeps sub/.factory.json under include **', () => {
   assert.equal(inScope('sub/.factory.json', {include: ['**']}), true);
 });

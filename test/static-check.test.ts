@@ -263,22 +263,25 @@ async function profileSetup(withProfile: boolean): Promise<string> {
   return worktree;
 }
 
-async function assertProfileRejected(worktree: string): Promise<void> {
+async function assertProfileRejected(
+  worktree: string,
+  name = '.factory.json',
+): Promise<void> {
   const outside = `${worktree}-markers`;
   const response = await runStaticCheck(
     request(worktree, [
       {
         name: 'lint',
-        command: `mkdir -p ${outside} && touch ${outside}/checked`,
-        fix: `mkdir -p ${outside} && touch ${outside}/fixed`,
+        command: `mkdir -p "${outside}" && touch "${outside}/checked"`,
+        fix: `mkdir -p "${outside}" && touch "${outside}/fixed"`,
       },
     ]),
   );
   assert.equal(response.passed, false);
-  assert.ok(response.changes.outOfScope.includes('.factory.json'));
+  assert.ok(response.changes.outOfScope.includes(name));
   const scope = response.outcomes.find(outcome => outcome.name === 'scope');
   assert.ok(scope);
-  assert.match(scope.outputTail, /^\.factory\.json$/m);
+  assert.ok(scope.outputTail.split('\n').includes(name));
   assert.equal(existsSync(path.join(outside, 'checked')), false);
   assert.equal(existsSync(path.join(outside, 'fixed')), false);
 }
@@ -311,4 +314,10 @@ void test('renaming .factory.json fails the scope check', async () => {
     path.join(worktree, 'profile.json'),
   );
   await assertProfileRejected(worktree);
+});
+
+void test('adding .FACTORY.JSON fails the scope check', async () => {
+  const worktree = await profileSetup(false);
+  await writeFile(path.join(worktree, '.FACTORY.JSON'), '{"checks": []}\n');
+  await assertProfileRejected(worktree, '.FACTORY.JSON');
 });
