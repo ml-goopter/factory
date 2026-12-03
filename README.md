@@ -70,12 +70,12 @@ npm run build
 
 ## Repo profiles
 
-Each target repo needs a profile in `repos/<name>.json`. factory picks the
-profile whose `repo` resolves to the request's `repo.path`.
+Each target repo keeps its profile in `.factory.json` at the repo root, in
+the user's checkout. factory's own profile is the `.factory.json` at
+factory's root.
 
 ```json
 {
-  "repo": "/Users/me/Src/myrepo",
   "setup": ["npm ci"],
   "checks": [
     {"name": "typecheck", "command": "npx tsc --noEmit"},
@@ -85,19 +85,44 @@ profile whose `repo` resolves to the request's `repo.path`.
 }
 ```
 
+- Only `setup` and `checks` are allowed; any other key makes the profile
+  invalid.
+- A run reads `<repo.path>/.factory.json` from disk, as the checkout has
+  it, at setup and again on every resume. It never reads the copy in the
+  run's worktree. A missing file fails the run with
+  `No repo profile: <repo.path>/.factory.json not found`, an invalid one
+  with `Invalid repo profile <path>: <issues>`.
+- `repo.path` must be the root of the git work tree (the same real path as
+  `git rev-parse --show-toplevel`). Otherwise the run fails with
+  `repo.path must be the repository root (<toplevel>)`. This holds for
+  `factory run`, `start_pipeline` and every resume.
 - `setup` runs once in a new worktree, before the first agent call.
 - Checks are static: type checks, linters, formatters. The review agent
   reruns the tests the implementation agent ran.
-- The profile or the task must give at least one check. `fix` runs before
-  `command`. `when` limits a check to change sets that touch a matching file.
-  `timeoutMs` defaults to 300000. `env` adds environment variables.
+- `checks` may be empty. The static check step then runs only the scope
+  check, and the run goes from implementation straight to review; the
+  review agent is the only gate.
+- `fix` runs before `command`. `when` limits a check to change sets that
+  touch a matching file. `timeoutMs` defaults to 300000. `env` adds
+  environment variables.
 - Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF` (the commit the
   branch started from), `FACTORY_ROUND` and `FACTORY_CHANGED_FILES` (a file
   with one changed path per line).
-- A task's own `checks` replace the profile's checks.
+- A task's own `checks`, when not empty, replace the profile's checks.
 - Keep check output such as `.eslintcache` or `tsbuildinfo` gitignored. A
   check that writes a file git does not ignore changes the worktree, and the
   worktree guards then fire on every run.
+
+### Profile protection
+
+Setup, fix and check commands run unsandboxed, so the agents must never
+change the profile that lists them. The scope check treats the root
+`.factory.json`, any case or Unicode-fold variant of that name, and
+anything under a `.factory.json/` directory as out of scope, whatever the
+task's `include` globs say. Adding, changing, deleting or renaming such a
+file fails the scope check like any out-of-scope file, so no fix or check
+command runs and it is never committed. A `.factory.json` in a subfolder
+is an ordinary file.
 
 ## Request file
 
@@ -139,6 +164,8 @@ repo reports git's own error instead.
 factory run request.json
 factory run request.json --run-id 20261203T120000-1a2b3c
 factory resume 20261203T120000-1a2b3c
+factory wait 20261203T120000-1a2b3c
+factory wait 20261203T120000-1a2b3c --interval 1000
 factory serve-mcp
 ```
 
@@ -150,6 +177,14 @@ exists`. `repo.path` must be absolute; `factory run` and `factory resume`
 refuse a relative one with `Error: repo.path must be absolute`, because a
 resume started from another directory would resolve it differently.
 `factory serve-mcp` starts the MCP server (see below).
+
+`factory wait <runId>` blocks until the run is no longer `running`, then
+prints its status (the same JSON as `pipeline_status`) and exits 0. It
+checks every 5 seconds, or every `--interval` milliseconds. On each check it
+also sends the SIGKILL follow-up described under [Cancel](#cancel), so a
+cancelled run that ignores SIGTERM cannot keep it waiting. It has no
+timeout. An unknown or malformed run ID prints `Error: Run <runId> not
+found` and exits 1.
 
 Without a linked `bin`, use `npm start -- run request.json`. npm runs the
 script from the package root, so a relative request path and the
@@ -205,7 +240,6 @@ or use a new task id.
 The factory root is `FACTORY_HOME`, or the current directory when it is not
 set.
 
-- `repos/` holds the repo profiles.
 - `runs/<runId>/request.json` is the request the run started from.
 - `runs/<runId>/state.json` is the run state, saved after every step.
 - `runs/<runId>/response.json` is the final response.
@@ -258,8 +292,9 @@ going after the session closes, and any later session can check on it. The
 server keeps no run state in memory; every answer comes from the run files
 and process checks.
 
-Build factory first (`npm run build`), then add an entry to the target
-repo's `.mcp.json`:
+Build factory first (`npm run build`), then register the server once for
+all your projects (see [Claude Code skills](#claude-code-skills)), or add
+an entry to one repo's `.mcp.json`:
 
 ```json
 {
@@ -279,7 +314,8 @@ Every session that uses the same `FACTORY_HOME` sees the same runs.
 
 Errors come back as MCP tool errors with a plain message.
 
-- `start_pipeline({request})` returns `{runId, branch, worktreePath}`.
+- `start_pipeline({request})` returns `{runId, branch, worktreePath,
+  waitCommand}`.
   `request` is a request as in [Request file](#request-file). The server
   checks it against the request schema (the error lists the problems),
   refuses a relative `repo.path` with `repo.path must be absolute`, checks
@@ -288,7 +324,8 @@ Errors come back as MCP tool errors with a plain message.
   `runs/<runId>/log.txt`. `branch` is `factory/<task.id>` and
   `worktreePath` is `<FACTORY_HOME>/work/<runId>`. Setup errors (no
   profile, branch exists, unknown base ref) are not checked here; they show
-  up through `pipeline_status` and `pipeline_result`.
+  up through `pipeline_status` and `pipeline_result`. The output also has
+  `waitCommand` (see below).
 - `pipeline_status({runId})` returns `{runId, status, step?, round?,
   spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?}`.
   `openFindings` lists the open blocking findings and `nits` is a count.
@@ -313,7 +350,7 @@ Errors come back as MCP tool errors with a plain message.
 - `cancel_pipeline({runId})` returns `{runId, cancelled: true}`. See
   [Cancel](#cancel). A run with no live lock and no live spawned process
   is the error `Run <runId> is not running`.
-- `resume_pipeline({runId})` returns `{runId}`. A running run is the
+- `resume_pipeline({runId})` returns `{runId, waitCommand}`. A running run is the
   error `Run <runId> is already running`. A run that is done, or has no
   `state.json` (it failed during setup), is the error
   `Run <runId> cannot be resumed (<status>)`. The run cap applies. Then it
@@ -324,6 +361,25 @@ Errors come back as MCP tool errors with a plain message.
   default 20. Each entry is `{runId, taskId?, title?, status, step?,
   outcome?}`; the task fields come from `request.json`, or from
   `state.json` for runs made before `request.json` existed.
+- `get_repo_profile({repoPath})` returns `{path, exists, profile?,
+  error?}`. `repoPath` must be absolute (`repoPath must be absolute`) and
+  the root of a git work tree (the same errors as `repo.path` above).
+  `path` is `<repoPath>/.factory.json`. `profile` is there when the file
+  is valid; when it exists but is invalid, `exists` is true and `error`
+  lists the problems.
+- `save_repo_profile({repoPath, profile})` returns `{path}`. It checks
+  `repoPath` the same way and `profile` against the profile schema (its
+  input schema), then writes `<repoPath>/.factory.json` atomically as
+  2-space JSON with a trailing newline, replacing any file there. An
+  invalid profile writes nothing. It never commits and never runs a git
+  command that changes the repo.
+
+`waitCommand` is the full shell command that waits for the run, in the
+form `FACTORY_HOME='<home>' '<node>' '<factory>/build/src/cli.js' wait
+<runId>`. Run it as given, for example as a background shell task; it
+ends when the run stops and prints the run's status (see `factory wait`
+under [Commands](#commands)). When it exits non-zero, ask
+`pipeline_status`: the run may still be going.
 
 ### Run cap
 
@@ -374,3 +430,36 @@ worktree:
 cd work/<runId>
 claude --resume <sessionId>
 ```
+
+## Claude Code skills
+
+Two Claude Code skills in `skills/` drive factory from any Claude Code
+session, in any repo:
+
+- `/factory-implement <request>` turns a plain request into a factory task
+  for the session's repo (the git root, on the current branch). It drafts
+  a `.factory.json` when the repo has none, from the repo's build files and
+  with static checks only, shows the task and any new profile, and starts
+  the run only after you say yes. It then runs the `waitCommand` in the
+  background, hands the prompt back, and reports the outcome, findings,
+  branch, worktree and agent sessions when the run ends. A saved
+  `.factory.json` is left uncommitted.
+- `/factory-runs` lists runs; `/factory-runs <runId>` shows one;
+  `/factory-runs cancel <runId>` and `/factory-runs resume <runId>` ask
+  before they act. Cleanup is shown as the `git worktree remove` and
+  `git branch -D` commands under [Commands](#commands), never run.
+
+Setup, with `<factory>` the absolute path of this checkout:
+
+```sh
+cd <factory>
+npm ci
+npm run build
+claude mcp add --scope user factory -e FACTORY_HOME=<factory> -- node <factory>/build/src/cli.js serve-mcp
+ln -s <factory>/skills/factory-implement ~/.claude/skills/factory-implement
+ln -s <factory>/skills/factory-runs ~/.claude/skills/factory-runs
+```
+
+The skills call the tools as `mcp__factory__<tool>` and hold no paths into
+factory; the `waitCommand` the server returns supplies them. Rebuild after
+pulling factory changes.
