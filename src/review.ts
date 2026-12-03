@@ -14,11 +14,10 @@ import {REVIEW_SYSTEM_PROMPT, renderReviewPrompt} from './prompts.js';
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
 const REVIEW_TOOLS = [...READ_TOOLS, 'Bash'];
 const GIT_READ_PREFIXES = ['git diff', 'git show', 'git log', 'git status'];
-const SHELL_META = /[;&|\n\r`<>]|\$\(/;
+const GIT_SAFE_CHARS = /^[A-Za-z0-9 ._/:=@^~+,%-]+$/;
 const DENIED = 'Review is read-only';
 
-function writesOrExecutes(raw: string): boolean {
-  const arg = raw.replace(/['"\\]/g, '');
+function writesOrExecutes(arg: string): boolean {
   return (
     arg === '--output' || arg.startsWith('--output=') || arg === '--ext-diff'
   );
@@ -27,8 +26,8 @@ function writesOrExecutes(raw: string): boolean {
 function bashAllowed(command: string, exact: Set<string>): boolean {
   const trimmed = command.trim();
   if (exact.has(trimmed)) return true;
-  if (SHELL_META.test(trimmed)) return false;
-  if (trimmed.split(/\s+/).some(writesOrExecutes)) return false;
+  if (!GIT_SAFE_CHARS.test(trimmed)) return false;
+  if (trimmed.split(' ').some(writesOrExecutes)) return false;
   return GIT_READ_PREFIXES.some(
     prefix => trimmed === prefix || trimmed.startsWith(prefix + ' '),
   );

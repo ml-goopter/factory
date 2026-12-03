@@ -69,6 +69,8 @@ void test('reviewPermission allows git read commands, listed tests and static co
     'git diff main',
     '  git show HEAD  ',
     'git log --oneline',
+    'git log --oneline -5 -- src/a.ts',
+    'git diff main...HEAD',
     'git status',
     'npm test -- foo',
     'npx gts lint',
@@ -114,6 +116,10 @@ void test('reviewPermission denies writes, unlisted commands and chained command
     "git log '--output=x'",
     'git log --out""put x',
     'git diff \\--ext-diff',
+    'git diff --out${X}put=o4',
+    "git diff $'\\x2d-output=o5'",
+    'git diff {--output=o6,-p}',
+    'git diff --output$IFS"o9"',
   ]) {
     assert.deepEqual(await decide('Bash', {command}), denied, command);
   }
