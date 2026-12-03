@@ -5,7 +5,7 @@ import type {QueryFn} from './agent.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {PipelineRequest, PipelineResponse, RunState} from './contracts.js';
 import {emptyLedger} from './decide.js';
-import {branchExists, createWorktree} from './git.js';
+import {branchExists, createWorktree, resolveCommit} from './git.js';
 import {
   branchName,
   buildResponse,
@@ -51,13 +51,14 @@ async function prepare(
   try {
     const profile = await loadRepoProfile(reposDir(deps), repo.path);
     resolveChecks(task, profile);
+    state.baseCommit = await resolveCommit(repo.path, repo.baseRef);
     const branch = branchName(task);
     if (await branchExists(repo.path, branch)) {
-      return `branch ${branch} already exists in ${repo.path}; delete it or use a new task id`;
+      return `Branch ${branch} already exists. Remove its worktree (git -C ${repo.path} worktree remove --force <path>), then delete the branch (git -C ${repo.path} branch -D ${branch}), or use a new task id.`;
     }
     await createWorktree(
       path.resolve(repo.path),
-      repo.baseRef,
+      state.baseCommit,
       branch,
       state.worktreePath,
     );
@@ -82,6 +83,7 @@ export async function runPipeline(
     runId,
     request: parsed,
     worktreePath: path.resolve(deps.factoryHome, 'work', runId),
+    baseCommit: '',
     round: 1,
     step: 'implementation',
     rounds: [],

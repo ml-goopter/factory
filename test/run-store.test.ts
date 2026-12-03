@@ -61,6 +61,7 @@ function sampleState(runId: string): RunState {
       limits: {maxRounds: 2},
     },
     worktreePath: `/tmp/work/${runId}`,
+    baseCommit: '0123456789abcdef0123456789abcdef01234567',
     round: 1,
     step: 'review',
     implementationSessionId: 'session-1',
@@ -132,6 +133,18 @@ void test('loadState rejects a state without a ledger', async () => {
   const runsDir = await tempRunsDir();
   const rest: Partial<RunState> = sampleState('old');
   delete rest.ledger;
+  await mkdir(path.join(runsDir, 'old'), {recursive: true});
+  await writeFile(
+    path.join(runsDir, 'old', 'state.json'),
+    JSON.stringify(rest),
+  );
+  await assert.rejects(loadState(runsDir, 'old'), {name: 'ZodError'});
+});
+
+void test('loadState rejects a state without a baseCommit', async () => {
+  const runsDir = await tempRunsDir();
+  const rest: Partial<RunState> = sampleState('old');
+  delete rest.baseCommit;
   await mkdir(path.join(runsDir, 'old'), {recursive: true});
   await writeFile(
     path.join(runsDir, 'old', 'state.json'),

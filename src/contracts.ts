@@ -298,6 +298,7 @@ export const RunStateSchema = z
     runId: z.string(),
     request: PipelineRequestSchema,
     worktreePath: z.string(),
+    baseCommit: z.string(),
     round: z.number(),
     step: z.enum([
       'implementation',

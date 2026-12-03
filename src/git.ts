@@ -40,13 +40,37 @@ export async function branchExists(
   }
 }
 
+export async function resolveCommit(
+  repoPath: string,
+  ref: string,
+): Promise<string> {
+  try {
+    const sha = await git(repoPath, [
+      'rev-parse',
+      '--verify',
+      '--quiet',
+      `${ref}^{commit}`,
+    ]);
+    return sha.trim();
+  } catch {
+    throw new Error(`Base ref ${ref} not found`);
+  }
+}
+
 export async function createWorktree(
   repoPath: string,
-  baseRef: string,
+  baseCommit: string,
   branch: string,
   worktreePath: string,
 ): Promise<void> {
-  await git(repoPath, ['worktree', 'add', '-b', branch, worktreePath, baseRef]);
+  await git(repoPath, [
+    'worktree',
+    'add',
+    '-b',
+    branch,
+    worktreePath,
+    baseCommit,
+  ]);
 }
 
 export function inScope(file: string, scope: Task['scope']): boolean {

@@ -119,10 +119,10 @@ interface WorktreeSnapshot {
 }
 
 async function worktreeSnapshot(state: RunState): Promise<WorktreeSnapshot> {
-  const {request, worktreePath} = state;
+  const {request, worktreePath, baseCommit} = state;
   const changes = await collectChangeSet(
     worktreePath,
-    request.repo.baseRef,
+    baseCommit,
     request.task.scope,
   );
   const status = await git(worktreePath, ['status', '--porcelain']);
@@ -142,10 +142,10 @@ function lastLine(message: string): string {
 }
 
 async function commitApproved(state: RunState, round: Round): Promise<string> {
-  const {request, worktreePath} = state;
+  const {request, worktreePath, baseCommit} = state;
   const current = await collectChangeSet(
     worktreePath,
-    request.repo.baseRef,
+    baseCommit,
     request.task.scope,
   );
   if (current.diff !== latestStaticCheck(round).changes.diff) {
@@ -191,7 +191,7 @@ export async function staticCheckStep(
   }
   const request: StaticCheckRequest = {
     worktreePath: state.worktreePath,
-    baseRef: state.request.repo.baseRef,
+    baseRef: state.baseCommit,
     round: state.round,
     checks: ctx.checks,
     scope: state.request.task.scope,

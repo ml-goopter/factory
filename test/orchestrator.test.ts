@@ -465,7 +465,10 @@ void test('an existing factory branch ends the run before any work', async () =>
     factoryHome: home,
   });
   assert.equal(response.outcome, 'error');
-  assert.match(response.error ?? '', /factory\/greet already exists/);
+  assert.equal(
+    response.error,
+    `Branch factory/greet already exists. Remove its worktree (git -C ${repo} worktree remove --force <path>), then delete the branch (git -C ${repo} branch -D factory/greet), or use a new task id.`,
+  );
   assert.equal(fake.calls.length, 0);
   assert.equal(await exists(path.join(home, 'work', response.runId)), false);
   assert.ok(
@@ -765,4 +768,73 @@ void test('an implementation error keeps its session for resume', async () => {
   const response = await continueRun(state, {queryFn: fake, factoryHome: home});
   assert.equal(response.outcome, 'approved');
   assert.equal(fake.calls[0].options?.resume, 'impl-sess');
+});
+
+void test('a base branch that moves during the run does not leak into the diff', async () => {
+  const {repo, home} = await setup();
+  const original = (await git(repo, ['rev-parse', 'main'])).trim();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    await writeFile(path.join(repo, 'upstream.txt'), 'upstream\n');
+    await git(repo, ['add', 'upstream.txt']);
+    await git(repo, ['commit', '-m', 'Upstream change']);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.notEqual((await git(repo, ['rev-parse', 'main'])).trim(), original);
+  const review = response.rounds[0].review;
+  assert.ok(review);
+  assert.deepEqual(review.request.changes.files, [
+    {path: 'hello.txt', status: 'added'},
+  ]);
+  assert.equal(response.rounds[0].staticCheck.request.baseRef, original);
+  const state = await loadState(path.join(home, 'runs'), response.runId);
+  assert.equal(state.baseCommit, original);
+  assert.equal(state.request.repo.baseRef, 'main');
+});
+
+void test('an unknown base ref ends the run before any work', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), repo: {path: repo, baseRef: 'nope'}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'Base ref nope not found');
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+  const branches = await git(repo, ['branch', '--list', 'factory/*']);
+  assert.equal(branches.trim(), '');
+});
+
+void test('check commands see the base commit as FACTORY_BASE_REF', async () => {
+  const {repo, home} = await setup();
+  const seen = path.join(home, 'base-ref.txt');
+  await writeFile(
+    path.join(home, 'repos', 'target.json'),
+    JSON.stringify({
+      repo,
+      checks: [
+        {name: 'base', command: `printf %s "$FACTORY_BASE_REF" > '${seen}'`},
+      ],
+    }),
+  );
+  const original = (await git(repo, ['rev-parse', 'main'])).trim();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(await readFile(seen, 'utf8'), original);
 });
