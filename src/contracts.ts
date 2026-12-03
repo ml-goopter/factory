@@ -283,6 +283,14 @@ export const PipelineResponseSchema = z
   .strict();
 export type PipelineResponse = z.infer<typeof PipelineResponseSchema>;
 
+export const FindingLedgerSchema = z
+  .object({
+    open: z.array(FindingSchema),
+    nits: z.array(FindingSchema),
+    nextId: z.number(),
+  })
+  .strict();
+
 export const RunStateSchema = z
   .object({
     runId: z.string(),
@@ -299,6 +307,7 @@ export const RunStateSchema = z
     implementationSessionId: z.string().optional(),
     rounds: z.array(RoundSchema),
     spentUsd: z.number(),
+    ledger: FindingLedgerSchema,
   })
   .strict();
 export type RunState = z.infer<typeof RunStateSchema>;
