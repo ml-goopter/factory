@@ -46,7 +46,7 @@ profile whose `repo` resolves to the request's `repo.path`.
 ```
 
 - `setup` runs once in a new worktree, before the first agent call.
-- `checks` must not be empty. `fix` runs before `command`. `when` limits a
+- The profile or the task must give at least one check. `fix` runs before `command`. `when` limits a
   check to change sets that touch a matching file. `timeoutMs` defaults to
   300000. `env` adds environment variables.
 - Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND` and
@@ -88,11 +88,14 @@ factory run request.json
 factory resume 20261203T120000-1a2b3c
 ```
 
-Without a linked `bin`, use `npm start -- run request.json`.
+Without a linked `bin`, use `npm start -- run request.json`. npm runs the script from the package root, so a relative request path and the `FACTORY_HOME` fallback resolve there.
 
 Both commands print the `PipelineResponse` as JSON. The exit code is 0 when
 the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
-arguments. Errors print as `Error: <message>`.
+arguments. A run that fails during setup (no profile, branch exists, setup
+command failed) still prints a JSON response with outcome `error` and an
+`error` field. A thrown error, such as a bad request file or an unknown run
+id, prints `Error: <message>` instead of JSON.
 
 `factory resume <runId>` continues a run from the step where it stopped. A
 finished run prints its saved response. A run that failed during setup (no

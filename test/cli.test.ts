@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
+import {execFile} from 'node:child_process';
+import {mkdir, mkdtemp, rm, symlink, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
+import {fileURLToPath} from 'node:url';
+import {promisify} from 'node:util';
 
 import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
 
@@ -151,4 +154,18 @@ void test('returns 1 and says not found when resuming an unknown run', async () 
   });
   assert.equal(code, 1);
   assert.match(out.join(''), /^Error: .*not found/);
+});
+
+void test('runs main when started through a symlink, as npm bin does', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-bin-'));
+  cleanup.push(dir);
+  const link = path.join(dir, 'factory');
+  await symlink(fileURLToPath(new URL('../src/cli.js', import.meta.url)), link);
+  const run = promisify(execFile);
+  const result = await run(process.execPath, [link], {cwd: dir}).then(
+    () => ({code: 0, stdout: ''}),
+    (error: {code: number; stdout: string}) => error,
+  );
+  assert.equal(result.code, 2);
+  assert.equal(result.stdout, `${USAGE}\n`);
 });

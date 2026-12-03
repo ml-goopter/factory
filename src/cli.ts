@@ -1,6 +1,7 @@
 #!/usr/bin/env node
+import {realpathSync} from 'node:fs';
 import {readFile} from 'node:fs/promises';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath} from 'node:url';
 
 import {query} from '@anthropic-ai/claude-agent-sdk';
 
@@ -55,10 +56,17 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   }
 }
 
-if (
-  process.argv[1] !== undefined &&
-  import.meta.url === pathToFileURL(process.argv[1]).href
-) {
+function isEntryPoint(): boolean {
+  const entry = process.argv[1];
+  if (entry === undefined) return false;
+  try {
+    return realpathSync(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
   process.exitCode = await main(process.argv.slice(2), {
     queryFn: query,
     factoryHome: process.env.FACTORY_HOME ?? process.cwd(),
