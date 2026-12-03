@@ -1,0 +1,319 @@
+import {z} from 'zod';
+
+export const AgentModelSchema = z
+  .object({
+    model: z.string(),
+    effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']),
+  })
+  .strict();
+export type AgentModel = z.infer<typeof AgentModelSchema>;
+
+export const StaticCheckSchema = z
+  .object({
+    name: z.string(),
+    command: z.string(),
+    fix: z.string().optional(),
+    when: z.array(z.string()).optional(),
+    timeoutMs: z.number().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+export type StaticCheck = z.infer<typeof StaticCheckSchema>;
+
+export const StaticCheckOutcomeSchema = z
+  .object({
+    name: z.string(),
+    command: z.string(),
+    exitCode: z.number(),
+    outputTail: z.string(),
+    durationMs: z.number(),
+  })
+  .strict();
+export type StaticCheckOutcome = z.infer<typeof StaticCheckOutcomeSchema>;
+
+export const TaskSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    goal: z.string(),
+    acceptanceCriteria: z.array(z.string()),
+    scope: z
+      .object({
+        include: z.array(z.string()),
+        exclude: z.array(z.string()).optional(),
+      })
+      .strict(),
+    context: z.string().optional(),
+    checks: z.array(StaticCheckSchema).optional(),
+  })
+  .strict();
+export type Task = z.infer<typeof TaskSchema>;
+
+export const FindingSchema = z
+  .object({
+    id: z.string(),
+    severity: z.enum(['blocking', 'nit']),
+    category: z.enum([
+      'correctness',
+      'acceptance',
+      'security',
+      'tests',
+      'design',
+      'style',
+    ]),
+    file: z.string(),
+    line: z.number().optional(),
+    claim: z.string(),
+    evidence: z.string(),
+    suggestedFix: z.string().optional(),
+  })
+  .strict();
+export type Finding = z.infer<typeof FindingSchema>;
+
+export const ChangeSetSchema = z
+  .object({
+    files: z.array(
+      z
+        .object({
+          path: z.string(),
+          status: z.enum(['added', 'modified', 'deleted']),
+        })
+        .strict(),
+    ),
+    diff: z.string(),
+    outOfScope: z.array(z.string()),
+  })
+  .strict();
+export type ChangeSet = z.infer<typeof ChangeSetSchema>;
+
+export const PipelineRequestSchema = z
+  .object({
+    task: TaskSchema,
+    repo: z.object({path: z.string(), baseRef: z.string()}).strict(),
+    limits: z
+      .object({
+        maxRounds: z.union([z.literal(1), z.literal(2), z.literal(3)]),
+        maxBudgetUsd: z.number().optional(),
+      })
+      .strict(),
+    models: z
+      .object({
+        implementation: AgentModelSchema.optional(),
+        review: AgentModelSchema.optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+export type PipelineRequest = z.infer<typeof PipelineRequestSchema>;
+
+export const ImplementationRequestSchema = z
+  .object({
+    task: TaskSchema,
+    round: z.number(),
+    findingsToAddress: z.array(FindingSchema),
+    failedChecks: z.array(StaticCheckOutcomeSchema),
+  })
+  .strict();
+export type ImplementationRequest = z.infer<typeof ImplementationRequestSchema>;
+
+export const ImplementationResponseSchema = z
+  .object({
+    status: z.enum(['complete', 'partial', 'blocked']),
+    summary: z.string(),
+    responses: z.array(
+      z
+        .object({
+          findingId: z.string(),
+          action: z.enum(['fixed', 'disputed']),
+          note: z.string(),
+        })
+        .strict(),
+    ),
+    testsRun: z.array(
+      z
+        .object({
+          command: z.string(),
+          passed: z.boolean(),
+          summary: z.string(),
+        })
+        .strict(),
+    ),
+    blockers: z.array(z.string()),
+  })
+  .strict();
+export type ImplementationResponse = z.infer<
+  typeof ImplementationResponseSchema
+>;
+
+export const StaticCheckRequestSchema = z
+  .object({
+    worktreePath: z.string(),
+    baseRef: z.string(),
+    round: z.number(),
+    checks: z.array(StaticCheckSchema),
+    scope: TaskSchema.shape.scope,
+  })
+  .strict();
+export type StaticCheckRequest = z.infer<typeof StaticCheckRequestSchema>;
+
+export const StaticCheckResponseSchema = z
+  .object({
+    passed: z.boolean(),
+    changes: ChangeSetSchema,
+    outcomes: z.array(StaticCheckOutcomeSchema),
+  })
+  .strict();
+export type StaticCheckResponse = z.infer<typeof StaticCheckResponseSchema>;
+
+export const ReviewRequestSchema = z
+  .object({
+    task: TaskSchema,
+    round: z.number(),
+    changes: ChangeSetSchema,
+    staticChecks: z.array(StaticCheckOutcomeSchema),
+    testsRun: ImplementationResponseSchema.shape.testsRun,
+    priorFindings: z.array(FindingSchema),
+    disputes: z.array(
+      z.object({findingId: z.string(), note: z.string()}).strict(),
+    ),
+  })
+  .strict();
+export type ReviewRequest = z.infer<typeof ReviewRequestSchema>;
+
+const PriorStatusSchema = z.array(
+  z
+    .object({
+      findingId: z.string(),
+      status: z.enum(['resolved', 'unresolved', 'withdrawn']),
+    })
+    .strict(),
+);
+
+export const ReviewResponseSchema = z
+  .object({
+    findings: z.array(FindingSchema),
+    priorStatus: PriorStatusSchema,
+  })
+  .strict();
+export type ReviewResponse = z.infer<typeof ReviewResponseSchema>;
+
+export const ReviewAgentOutputSchema = z
+  .object({
+    findings: z.array(FindingSchema.omit({id: true})),
+    priorStatus: PriorStatusSchema,
+  })
+  .strict();
+export type ReviewAgentOutput = z.infer<typeof ReviewAgentOutputSchema>;
+
+export interface AgentCall<Req, Res> {
+  request: Req;
+  response: Res;
+  sessionId: string;
+  costUsd: number;
+}
+
+export function agentCallSchema<Req extends z.ZodType, Res extends z.ZodType>(
+  request: Req,
+  response: Res,
+) {
+  return z
+    .object({
+      request,
+      response,
+      sessionId: z.string(),
+      costUsd: z.number(),
+    })
+    .strict();
+}
+
+export const StaticCheckStepSchema = z
+  .object({
+    request: StaticCheckRequestSchema,
+    response: StaticCheckResponseSchema,
+  })
+  .strict();
+
+const ImplementationCallSchema = agentCallSchema(
+  ImplementationRequestSchema,
+  ImplementationResponseSchema,
+);
+
+export const RoundSchema = z
+  .object({
+    round: z.number(),
+    implementation: ImplementationCallSchema,
+    staticCheck: StaticCheckStepSchema,
+    staticRetry: z
+      .object({
+        implementation: ImplementationCallSchema,
+        staticCheck: StaticCheckStepSchema,
+      })
+      .strict()
+      .optional(),
+    review: agentCallSchema(
+      ReviewRequestSchema,
+      ReviewResponseSchema,
+    ).optional(),
+  })
+  .strict();
+export type Round = z.infer<typeof RoundSchema>;
+
+export const PipelineOutcomeSchema = z.enum([
+  'approved',
+  'max_rounds',
+  'budget_exceeded',
+  'blocked',
+  'error',
+]);
+export type PipelineOutcome = z.infer<typeof PipelineOutcomeSchema>;
+
+export const PipelineResponseSchema = z
+  .object({
+    runId: z.string(),
+    outcome: PipelineOutcomeSchema,
+    branch: z.string(),
+    commit: z.string().optional(),
+    worktreePath: z.string(),
+    openFindings: z.array(FindingSchema),
+    nits: z.array(FindingSchema),
+    rounds: z.array(RoundSchema),
+    totalCostUsd: z.number(),
+  })
+  .strict();
+export type PipelineResponse = z.infer<typeof PipelineResponseSchema>;
+
+export const RunStateSchema = z
+  .object({
+    runId: z.string(),
+    request: PipelineRequestSchema,
+    worktreePath: z.string(),
+    round: z.number(),
+    step: z.enum([
+      'implementation',
+      'static_check',
+      'review',
+      'decide',
+      'done',
+    ]),
+    implementationSessionId: z.string().optional(),
+    rounds: z.array(RoundSchema),
+    spentUsd: z.number(),
+  })
+  .strict();
+export type RunState = z.infer<typeof RunStateSchema>;
+
+export const RepoProfileSchema = z
+  .object({
+    repo: z.string(),
+    setup: z.array(z.string()).optional(),
+    checks: z.array(StaticCheckSchema),
+  })
+  .strict();
+export type RepoProfile = z.infer<typeof RepoProfileSchema>;
+
+export const DEFAULT_MODELS: {implementation: AgentModel; review: AgentModel} =
+  {
+    implementation: {model: 'claude-opus-5-5', effort: 'high'},
+    review: {model: 'claude-opus-5-5', effort: 'xhigh'},
+  };

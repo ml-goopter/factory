@@ -5,3 +5,5 @@ build/
 .env.*
 !.env.example
 .DS_Store
+runs/
+work/
