@@ -15,6 +15,7 @@ import {
 } from './prompts.js';
 
 const IMPLEMENTATION_TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
+const ALLOWED_TOOLS = ['Read', 'Glob', 'Grep'];
 
 export async function runImplementation(
   req: ImplementationRequest,
@@ -30,10 +31,14 @@ export async function runImplementation(
     cwd: ctx.worktreePath,
     model: ctx.model.model,
     effort: ctx.model.effort,
-    tools: IMPLEMENTATION_TOOLS,
-    allowedTools: IMPLEMENTATION_TOOLS,
+    tools: [...IMPLEMENTATION_TOOLS],
+    allowedTools: [...ALLOWED_TOOLS],
     permissionMode: 'acceptEdits',
-    sandbox: {enabled: true, autoAllowBashIfSandboxed: true},
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
+    },
     settingSources: [],
     maxTurns: 150,
     systemPrompt: {

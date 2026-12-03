@@ -13,6 +13,7 @@ import {
 import {fakeQuery} from './helpers/fake-query.js';
 
 const TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
+const ALLOWED = ['Read', 'Glob', 'Grep'];
 
 const model = {model: 'claude-opus-5-5', effort: 'high' as const};
 
@@ -65,9 +66,13 @@ void test('round 1 passes the documented options without resume', async () => {
     model: 'claude-opus-5-5',
     effort: 'high',
     tools: TOOLS,
-    allowedTools: TOOLS,
+    allowedTools: ALLOWED,
     permissionMode: 'acceptEdits',
-    sandbox: {enabled: true, autoAllowBashIfSandboxed: true},
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: true,
+      allowUnsandboxedCommands: false,
+    },
     settingSources: [],
     maxTurns: 150,
     systemPrompt: {

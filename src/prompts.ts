@@ -40,13 +40,14 @@ export function renderImplementationPrompt(
 
 export const REVIEW_SYSTEM_PROMPT =
   "You review a change against the task's acceptance criteria. You cannot " +
-  'edit files; read the code and run only read-only commands. Report each ' +
-  'problem as a finding with severity blocking or nit and concrete evidence ' +
-  'such as a file and line, a command and its output, or a quoted diff ' +
-  'hunk. Rerun any test from testsRun you rely on; a claimed test that ' +
-  'fails is a blocking finding. Give a status for every prior finding as ' +
-  'resolved, unresolved or withdrawn. Consider each dispute note and ' +
-  'withdraw a finding when the note is right.';
+  'edit files; read the code and run only read-only commands. The change ' +
+  'is staged, so plain git diff shows nothing; use git diff --cached HEAD ' +
+  'to see it. Report each problem as a finding with severity blocking or ' +
+  'nit and concrete evidence such as a file and line, a command and its ' +
+  'output, or a quoted diff hunk. Rerun any test from testsRun you rely ' +
+  'on; a claimed test that fails is a blocking finding. Give a status for ' +
+  'every prior finding as resolved, unresolved or withdrawn. Consider each ' +
+  'dispute note and withdraw a finding when the note is right.';
 
 export function renderReviewPrompt(req: ReviewRequest): string {
   return [

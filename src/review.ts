@@ -12,6 +12,7 @@ import type {
 import {REVIEW_SYSTEM_PROMPT, renderReviewPrompt} from './prompts.js';
 
 const READ_TOOLS = ['Read', 'Grep', 'Glob'];
+const ALWAYS_ALLOWED = [...READ_TOOLS, 'StructuredOutput'];
 const REVIEW_TOOLS = [...READ_TOOLS, 'Bash'];
 const GIT_READ_PREFIXES = ['git diff', 'git show', 'git log', 'git status'];
 const GIT_SAFE_CHARS = /^[A-Za-z0-9 ._/:=@^~+,%-]+$/;
@@ -41,7 +42,7 @@ export function reviewPermission(
     [...req.testsRun.map(t => t.command), ...staticCommands].map(c => c.trim()),
   );
   return async (toolName, input) => {
-    const allowed = READ_TOOLS.includes(toolName)
+    const allowed = ALWAYS_ALLOWED.includes(toolName)
       ? true
       : toolName === 'Bash' &&
         typeof input.command === 'string' &&
@@ -68,6 +69,11 @@ export async function runReview(
     tools: REVIEW_TOOLS,
     allowedTools: READ_TOOLS,
     permissionMode: 'default',
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+    },
     canUseTool: reviewPermission(req, ctx.staticCommands),
     settingSources: [],
     maxTurns: 60,

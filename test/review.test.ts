@@ -72,6 +72,7 @@ void test('reviewPermission allows git read commands, listed tests and static co
     'git log --oneline -5 -- src/a.ts',
     'git diff main...HEAD',
     'git status',
+    'git diff --cached HEAD',
     'npm test -- foo',
     'npx gts lint',
   ]) {
@@ -92,6 +93,14 @@ void test('reviewPermission allows the read tools', async () => {
       updatedInput: input,
     });
   }
+});
+
+void test('reviewPermission allows the StructuredOutput tool', async () => {
+  const input = {findings: [], priorStatus: []};
+  assert.deepEqual(await decide('StructuredOutput', input), {
+    behavior: 'allow',
+    updatedInput: input,
+  });
 });
 
 void test('reviewPermission denies writes, unlisted commands and chained commands', async () => {
@@ -152,6 +161,11 @@ void test('runReview passes the documented options and never resumes', async () 
     tools: ['Read', 'Grep', 'Glob', 'Bash'],
     allowedTools: ['Read', 'Grep', 'Glob'],
     permissionMode: 'default',
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+    },
     settingSources: [],
     maxTurns: 60,
     systemPrompt: {
@@ -253,6 +267,7 @@ void test('the system prompt covers the reviewer rules', () => {
     'prior finding',
     'dispute',
     'withdraw',
+    'git diff --cached HEAD',
   ]) {
     assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
   }
