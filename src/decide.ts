@@ -58,14 +58,14 @@ export function decide(input: {
   if (input.implementationStatus === 'blocked') {
     return {kind: 'stop', outcome: 'blocked'};
   }
+  if (input.staticPassed && input.openBlocking === 0) {
+    return {kind: 'approve'};
+  }
   if (
     input.maxBudgetUsd !== undefined &&
     input.spentUsd >= input.maxBudgetUsd
   ) {
     return {kind: 'stop', outcome: 'budget_exceeded'};
-  }
-  if (input.staticPassed && input.openBlocking === 0) {
-    return {kind: 'approve'};
   }
   if (input.round >= input.maxRounds) {
     return {kind: 'stop', outcome: 'max_rounds'};

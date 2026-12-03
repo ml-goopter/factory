@@ -21,7 +21,8 @@ import type {
   ReviewAgentOutput,
 } from '../src/contracts.js';
 import {git} from '../src/git.js';
-import {runPipeline} from '../src/orchestrator.js';
+import {continueRun, runPipeline} from '../src/orchestrator.js';
+import {loadState} from '../src/run-store.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
@@ -561,4 +562,114 @@ void test('a failing setup command ends the run as error', async () => {
   assert.equal(response.outcome, 'error');
   assert.match(response.error ?? '', /exit 3/);
   assert.equal(fake.calls.length, 0);
+});
+
+void test('a resumed run after a guard error does not review or commit the writes', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      await writeFile(path.join(call.options!.cwd!, 'sneaky.txt'), 'x\n');
+      return reviewed({});
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'error');
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  assert.equal(state.step, 'review');
+  const resumed = fakeQuery(call =>
+    isReview(call) ? reviewed({}) : implemented(),
+  );
+  const response = await continueRun(state, {
+    queryFn: resumed,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, 'review agent modified the worktree');
+  assert.equal(response.commit, undefined);
+  assert.equal(resumed.calls.length, 0);
+  const log = await git(response.worktreePath, ['log', '--format=%s']);
+  assert.deepEqual(log.trim().split('\n'), ['Initial commit']);
+});
+
+void test('continueRun refuses a finished run and leaves its record alone', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'approved');
+  const runDir = path.join(home, 'runs', first.runId);
+  const responseBefore = await readFile(path.join(runDir, 'response.json'));
+  const stateBefore = await readFile(path.join(runDir, 'state.json'));
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  await assert.rejects(
+    continueRun(state, {queryFn: fake, factoryHome: home}),
+    new RegExp(`Run ${first.runId} is already done`),
+  );
+  assert.deepEqual(
+    await readFile(path.join(runDir, 'response.json')),
+    responseBefore,
+  );
+  assert.deepEqual(
+    await readFile(path.join(runDir, 'state.json')),
+    stateBefore,
+  );
+});
+
+void test('approving again after a crash reuses the existing run commit', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.ok(first.commit);
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  state.step = 'decide';
+  const response = await continueRun(state, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.commit, first.commit);
+  const log = await git(response.worktreePath, ['log', '--format=%s']);
+  assert.deepEqual(log.trim().split('\n'), ['Add greeting', 'Initial commit']);
+});
+
+void test('a review out of budget ends the run as budget_exceeded', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        subtype: 'error_max_budget_usd',
+        errors: [],
+        session_id: 'review-sess',
+        total_cost_usd: 0.3,
+      } as Partial<SDKResultMessage>;
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(
+    request(repo, {maxRounds: 3, maxBudgetUsd: 1}),
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'budget_exceeded');
+  assert.equal(response.commit, undefined);
+  assert.equal(response.error, undefined);
+  assert.ok(Math.abs(response.totalCostUsd - 0.31) < 1e-9);
 });

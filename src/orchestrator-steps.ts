@@ -112,7 +112,12 @@ async function moveTo(ctx: StepContext, step: RunState['step']) {
   await saveState(ctx.runsDir, ctx.state);
 }
 
-async function worktreeSnapshot(state: RunState): Promise<string> {
+interface WorktreeSnapshot {
+  status: string;
+  diff: string;
+}
+
+async function worktreeSnapshot(state: RunState): Promise<WorktreeSnapshot> {
   const {request, worktreePath} = state;
   const changes = await collectChangeSet(
     worktreePath,
@@ -120,7 +125,19 @@ async function worktreeSnapshot(state: RunState): Promise<string> {
     request.task.scope,
   );
   const status = await git(worktreePath, ['status', '--porcelain']);
-  return `${status}\0${changes.diff}`;
+  return {status, diff: changes.diff};
+}
+
+const WORKTREE_MODIFIED = 'review agent modified the worktree';
+
+async function commitApproved(state: RunState): Promise<string> {
+  const message = `${state.request.task.title}\n\nfactory run ${state.runId}`;
+  const head = await git(state.worktreePath, ['log', '-1', '--format=%B']);
+  if (head.trimEnd() === message) {
+    const sha = await git(state.worktreePath, ['rev-parse', 'HEAD']);
+    return sha.trim();
+  }
+  return commitAll(state.worktreePath, message);
 }
 
 export async function implementationStep(
@@ -199,6 +216,9 @@ export async function reviewStep(
     disputes: disputes(round),
   };
   const before = await worktreeSnapshot(state);
+  if (before.diff !== check.changes.diff) {
+    throw new Error(WORKTREE_MODIFIED);
+  }
   const call = await runReview(request, {
     worktreePath: state.worktreePath,
     model: state.request.models?.review ?? DEFAULT_MODELS.review,
@@ -208,8 +228,8 @@ export async function reviewStep(
   });
   state.spentUsd += call.costUsd;
   const after = await worktreeSnapshot(state);
-  if (before !== after) {
-    throw new Error('review agent modified the worktree');
+  if (before.status !== after.status || before.diff !== after.diff) {
+    throw new Error(WORKTREE_MODIFIED);
   }
   const applied = applyReview(state.ledger, call.response);
   state.ledger = applied.ledger;
@@ -233,11 +253,7 @@ export async function decideStep(
     maxBudgetUsd: state.request.limits.maxBudgetUsd,
   });
   if (decision.kind === 'approve') {
-    const commit = await commitAll(
-      state.worktreePath,
-      `${state.request.task.title}\n\nfactory run ${state.runId}`,
-    );
-    return {outcome: 'approved', commit};
+    return {outcome: 'approved', commit: await commitApproved(state)};
   }
   if (decision.kind === 'next_round') {
     state.round += 1;

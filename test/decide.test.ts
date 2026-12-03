@@ -173,9 +173,32 @@ void test('decide stops blocked when the implementation is blocked', () => {
 });
 
 void test('decide stops budget_exceeded when spend reaches the budget', () => {
-  assert.deepEqual(decide({...baseDecideInput, spentUsd: 5, maxBudgetUsd: 5}), {
-    kind: 'stop',
-    outcome: 'budget_exceeded',
+  assert.deepEqual(
+    decide({
+      ...baseDecideInput,
+      openBlocking: 1,
+      spentUsd: 5,
+      maxBudgetUsd: 5,
+    }),
+    {kind: 'stop', outcome: 'budget_exceeded'},
+  );
+});
+
+void test('decide stops budget_exceeded on a failed static check over budget', () => {
+  assert.deepEqual(
+    decide({
+      ...baseDecideInput,
+      staticPassed: false,
+      spentUsd: 6,
+      maxBudgetUsd: 5,
+    }),
+    {kind: 'stop', outcome: 'budget_exceeded'},
+  );
+});
+
+void test('decide approves an approvable round even when the budget is spent', () => {
+  assert.deepEqual(decide({...baseDecideInput, spentUsd: 6, maxBudgetUsd: 5}), {
+    kind: 'approve',
   });
 });
 

@@ -114,9 +114,9 @@ async function finish(
   step?: RunState['step'],
 ): Promise<PipelineResponse> {
   const response = buildResponse(ctx.state, ending);
+  await saveResponse(ctx.runsDir, response);
   if (step) ctx.state.step = step;
   await saveState(ctx.runsDir, ctx.state);
-  await saveResponse(ctx.runsDir, response);
   return response;
 }
 
@@ -124,6 +124,9 @@ export async function continueRun(
   state: RunState,
   deps: PipelineDeps,
 ): Promise<PipelineResponse> {
+  if (state.step === 'done') {
+    throw new Error(`Run ${state.runId} is already done`);
+  }
   const ctx: StepContext = {
     state,
     queryFn: deps.queryFn,
