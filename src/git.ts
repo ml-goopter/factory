@@ -1,5 +1,5 @@
 import {execFile} from 'node:child_process';
-import path from 'node:path';
+import {minimatch} from 'minimatch';
 
 import type {ChangeSet, Task} from './contracts.js';
 
@@ -50,11 +50,15 @@ export async function createWorktree(
 }
 
 export function inScope(file: string, scope: Task['scope']): boolean {
-  const included = scope.include.some(glob => path.matchesGlob(file, glob));
+  const included = scope.include.some(glob =>
+    minimatch(file, glob, {dot: true}),
+  );
   if (!included) {
     return false;
   }
-  return !(scope.exclude ?? []).some(glob => path.matchesGlob(file, glob));
+  return !(scope.exclude ?? []).some(glob =>
+    minimatch(file, glob, {dot: true}),
+  );
 }
 
 const STATUS: Record<string, ChangeSet['files'][number]['status']> = {

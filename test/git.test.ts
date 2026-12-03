@@ -99,6 +99,15 @@ void test('inScope applies include and exclude globs', () => {
   assert.equal(inScope('README.md', scope), false);
 });
 
+void test('inScope matches dotfiles', () => {
+  assert.equal(inScope('.gitignore', {include: ['**']}), true);
+  assert.equal(inScope('src/.env', {include: ['src/**']}), true);
+  assert.equal(
+    inScope('src/.env', {include: ['src/**'], exclude: ['**/.env']}),
+    false,
+  );
+});
+
 void test('commitAll commits untracked files and returns the sha', async () => {
   const {worktree} = await setup();
   await makeChanges(worktree);
@@ -120,5 +129,8 @@ void test('branchExists detects existing branches', async () => {
 void test('git rejects with stderr on failure', async () => {
   const repo = await makeTempRepo({'README.md': '# Readme\n'});
   cleanup.push(repo);
-  await assert.rejects(git(repo, ['rev-parse', 'nope-ref']), /nope-ref/);
+  await assert.rejects(
+    git(repo, ['rev-parse', 'nope-ref']),
+    /unknown revision|ambiguous argument/,
+  );
 });

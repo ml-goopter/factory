@@ -15,6 +15,7 @@ export async function makeTempRepo(
   await run('git', ['config', 'user.email', 'factory@example.com'], {
     cwd: dir,
   });
+  await run('git', ['config', 'commit.gpgsign', 'false'], {cwd: dir});
   for (const [file, content] of Object.entries(files)) {
     const target = path.join(dir, file);
     await mkdir(path.dirname(target), {recursive: true});
