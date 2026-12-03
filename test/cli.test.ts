@@ -345,10 +345,27 @@ void test('run refuses while the run lock is live', async () => {
   }
 });
 
-void test('serve-mcp prints usage and returns 2 for now', async () => {
+void test('serve-mcp serves MCP from the factory home', async () => {
   const home = await makeHome();
   const {out, stdout} = capture();
+  const served: string[] = [];
   const code = await main(['serve-mcp'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    serveMcp: async factoryHome => {
+      served.push(factoryHome);
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(served, [home]);
+  assert.equal(out.join(''), '');
+});
+
+void test('serve-mcp with extra arguments prints usage', async () => {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const code = await main(['serve-mcp', 'extra'], {
     queryFn: neverCalled,
     factoryHome: home,
     stdout,

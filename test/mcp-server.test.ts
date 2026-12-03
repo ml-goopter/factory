@@ -1,0 +1,471 @@
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {
+  access,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {after, test} from 'node:test';
+
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
+
+import type {
+  PipelineRequest,
+  PipelineResponse,
+  RunState,
+} from '../src/contracts.js';
+import {createFactoryServer, defaultSpawner} from '../src/mcp-server.js';
+import type {McpDeps} from '../src/mcp-server.js';
+import {lockPath, processStartTime} from '../src/run-lock.js';
+
+const dirs: string[] = [];
+const children: number[] = [];
+
+after(async () => {
+  for (const pid of children) {
+    try {
+      process.kill(-pid, 'SIGKILL');
+    } catch {
+      continue;
+    }
+  }
+  for (const dir of dirs) {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+const RUN_ID = '20261203T120000-abc123';
+
+async function makeHome(): Promise<string> {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'factory-mcp-'));
+  dirs.push(home);
+  await mkdir(path.join(home, 'runs'));
+  return home;
+}
+
+function sampleRequest(repoPath = '/tmp/repo'): PipelineRequest {
+  return {
+    task: {
+      id: 't1',
+      title: 'Title',
+      goal: 'Goal',
+      acceptanceCriteria: ['works'],
+      scope: {include: ['src/**']},
+    },
+    repo: {path: repoPath, baseRef: 'main'},
+    limits: {maxRounds: 2},
+  };
+}
+
+function sampleState(runId: string, step: RunState['step']): RunState {
+  return {
+    runId,
+    request: sampleRequest(),
+    worktreePath: `/tmp/work/${runId}`,
+    baseCommit: '0123456789abcdef0123456789abcdef01234567',
+    round: 1,
+    step,
+    rounds: [],
+    spentUsd: 0.5,
+    ledger: {open: [], nits: [], nextId: 1},
+  };
+}
+
+function sampleResponse(runId: string): PipelineResponse {
+  return {
+    runId,
+    outcome: 'approved',
+    branch: 'factory/t1',
+    worktreePath: `/tmp/work/${runId}`,
+    openFindings: [],
+    nits: [],
+    rounds: [],
+    totalCostUsd: 1,
+  };
+}
+
+interface SpawnCall {
+  args: string[];
+  logFile: string;
+}
+
+async function connect(
+  home: string,
+  overrides: Partial<McpDeps> = {},
+): Promise<{client: Client; calls: SpawnCall[]}> {
+  const calls: SpawnCall[] = [];
+  const server = createFactoryServer({
+    factoryHome: home,
+    maxRuns: 20,
+    spawn: (args, logFile) => {
+      calls.push({args, logFile});
+      return process.pid;
+    },
+    ...overrides,
+  });
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'test', version: '1.0.0'});
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return {client, calls};
+}
+
+interface ToolResult {
+  isError?: boolean;
+  content: Array<{type: string; text?: string}>;
+}
+
+async function call(
+  client: Client,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<ToolResult> {
+  return (await client.callTool({name, arguments: args})) as ToolResult;
+}
+
+function text(result: ToolResult): string {
+  return result.content.map(part => part.text ?? '').join('');
+}
+
+function json(result: ToolResult): unknown {
+  assert.notEqual(result.isError, true, text(result));
+  return JSON.parse(text(result));
+}
+
+async function exists(file: string): Promise<boolean> {
+  try {
+    await access(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function writeRunFile(
+  home: string,
+  runId: string,
+  name: string,
+  value: unknown,
+): Promise<void> {
+  const dir = path.join(home, 'runs', runId);
+  await mkdir(dir, {recursive: true});
+  await writeFile(path.join(dir, name), JSON.stringify(value));
+}
+
+async function writeLock(home: string, runId: string, pid: number) {
+  const processStart = await processStartTime(pid);
+  assert.ok(processStart);
+  const file = lockPath(path.join(home, 'runs'), runId);
+  await mkdir(path.dirname(file), {recursive: true});
+  await writeFile(file, JSON.stringify({pid, runId, processStart}));
+}
+
+function isAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function spawnGroup(script: string): number {
+  const child = spawn('sh', ['-c', script], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  assert.ok(child.pid);
+  children.push(child.pid);
+  return child.pid;
+}
+
+async function waitGone(pid: number, ms: number): Promise<boolean> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (!isAlive(pid)) return true;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  return !isAlive(pid);
+}
+
+void test('tools/list returns the six tool names', async () => {
+  const {client} = await connect(await makeHome());
+  const {tools} = await client.listTools();
+  assert.deepEqual(tools.map(tool => tool.name).sort(), [
+    'cancel_pipeline',
+    'list_runs',
+    'pipeline_result',
+    'pipeline_status',
+    'resume_pipeline',
+    'start_pipeline',
+  ]);
+});
+
+void test('start_pipeline writes request.json and spawns run with --run-id', async () => {
+  const home = await makeHome();
+  const {client, calls} = await connect(home);
+  const request = sampleRequest();
+  const result = json(await call(client, 'start_pipeline', {request})) as {
+    runId: string;
+    branch: string;
+    worktreePath: string;
+  };
+  assert.match(result.runId, /^\d{8}T\d{6}-[0-9a-f]{6}$/);
+  assert.equal(result.branch, 'factory/t1');
+  assert.equal(result.worktreePath, path.join(home, 'work', result.runId));
+  const dir = path.join(home, 'runs', result.runId);
+  const requestFile = path.join(dir, 'request.json');
+  assert.deepEqual(JSON.parse(await readFile(requestFile, 'utf8')), request);
+  assert.deepEqual(calls, [
+    {
+      args: ['run', requestFile, '--run-id', result.runId],
+      logFile: path.join(dir, 'log.txt'),
+    },
+  ]);
+});
+
+void test('start_pipeline rejects an invalid request and creates no run folder', async () => {
+  const home = await makeHome();
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'start_pipeline', {
+    request: {task: {id: 't1'}},
+  });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /repo/);
+  assert.deepEqual(await readdir(path.join(home, 'runs')), []);
+  assert.equal(calls.length, 0);
+});
+
+void test('start_pipeline rejects a relative repo.path', async () => {
+  const home = await makeHome();
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'start_pipeline', {
+    request: sampleRequest('repos/app'),
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'repo.path must be absolute');
+  assert.deepEqual(await readdir(path.join(home, 'runs')), []);
+  assert.equal(calls.length, 0);
+});
+
+void test('start_pipeline refuses at the cap', async () => {
+  const home = await makeHome();
+  await writeLock(home, RUN_ID, process.pid);
+  const {client, calls} = await connect(home, {maxRuns: 1});
+  const result = await call(client, 'start_pipeline', {
+    request: sampleRequest(),
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'Too many runs (1 running, cap 1)');
+  assert.equal(calls.length, 0);
+});
+
+void test('pipeline_status reports starting for a new run', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'request.json', sampleRequest());
+  await writeLock(home, RUN_ID, process.pid);
+  const {client} = await connect(home);
+  const status = json(
+    await call(client, 'pipeline_status', {runId: RUN_ID}),
+  ) as {status: string; step: string};
+  assert.equal(status.status, 'running');
+  assert.equal(status.step, 'starting');
+});
+
+void test('pipeline_status rejects an invalid run id', async () => {
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'pipeline_status', {runId: '../etc'});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'Run ../etc not found');
+});
+
+void test('pipeline_result refuses an unfinished run', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const {client} = await connect(home);
+  const result = await call(client, 'pipeline_result', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} has not finished`);
+});
+
+void test('pipeline_result returns response.json for a finished one', async () => {
+  const home = await makeHome();
+  const response = sampleResponse(RUN_ID);
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'done'));
+  await writeRunFile(home, RUN_ID, 'response.json', response);
+  const {client} = await connect(home);
+  assert.deepEqual(
+    json(await call(client, 'pipeline_result', {runId: RUN_ID})),
+    response,
+  );
+});
+
+void test('cancel_pipeline on a run that is not running errors', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const {client} = await connect(home);
+  const result = await call(client, 'cancel_pipeline', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} is not running`);
+  assert.equal(
+    await exists(path.join(home, 'runs', RUN_ID, 'cancelled.json')),
+    false,
+  );
+});
+
+void test('cancel_pipeline signals the process group', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('sleep 30');
+  await writeLock(home, RUN_ID, pid);
+  const {client} = await connect(home);
+  assert.deepEqual(
+    json(await call(client, 'cancel_pipeline', {runId: RUN_ID})),
+    {runId: RUN_ID, cancelled: true},
+  );
+  assert.equal(await waitGone(pid, 2000), true);
+  const cancelled = JSON.parse(
+    await readFile(path.join(home, 'runs', RUN_ID, 'cancelled.json'), 'utf8'),
+  ) as {at: string};
+  assert.ok(!Number.isNaN(Date.parse(cancelled.at)));
+});
+
+void test('pipeline_status escalates to SIGKILL after sigkillAfterMs', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('trap "" TERM; sleep 30');
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await writeLock(home, RUN_ID, pid);
+  const {client} = await connect(home, {sigkillAfterMs: 100});
+  json(await call(client, 'cancel_pipeline', {runId: RUN_ID}));
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(isAlive(pid), true);
+  await call(client, 'pipeline_status', {runId: RUN_ID});
+  assert.equal(await waitGone(pid, 2000), true);
+});
+
+void test('pipeline_status ignores a cancel from before the run started', async () => {
+  const home = await makeHome();
+  const pid = spawnGroup('sleep 30');
+  const old = new Date(Date.now() - 60_000);
+  await writeRunFile(home, RUN_ID, 'cancelled.json', {at: old.toISOString()});
+  await utimes(path.join(home, 'runs', RUN_ID, 'cancelled.json'), old, old);
+  await writeLock(home, RUN_ID, pid);
+  const {client} = await connect(home, {sigkillAfterMs: 100});
+  await call(client, 'pipeline_status', {runId: RUN_ID});
+  await new Promise(resolve => setTimeout(resolve, 200));
+  assert.equal(isAlive(pid), true);
+  process.kill(-pid, 'SIGKILL');
+});
+
+void test('resume_pipeline refuses a run that failed during setup', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'request.json', sampleRequest());
+  await writeRunFile(home, RUN_ID, 'response.json', {
+    ...sampleResponse(RUN_ID),
+    outcome: 'error',
+    error: 'setup failed',
+  });
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} cannot be resumed (finished)`);
+  assert.equal(calls.length, 0);
+  assert.equal(
+    await exists(path.join(home, 'runs', RUN_ID, 'response.json')),
+    true,
+  );
+});
+
+void test('resume_pipeline spawns resume for a stopped run', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const {client, calls} = await connect(home);
+  assert.deepEqual(
+    json(await call(client, 'resume_pipeline', {runId: RUN_ID})),
+    {runId: RUN_ID},
+  );
+  assert.deepEqual(calls, [
+    {
+      args: ['resume', RUN_ID],
+      logFile: path.join(home, 'runs', RUN_ID, 'log.txt'),
+    },
+  ]);
+});
+
+void test('resume_pipeline archives the previous response before spawning', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  await writeRunFile(home, RUN_ID, 'response.json', {
+    ...sampleResponse(RUN_ID),
+    outcome: 'budget_exceeded',
+  });
+  const {client, calls} = await connect(home);
+  json(await call(client, 'resume_pipeline', {runId: RUN_ID}));
+  const dir = path.join(home, 'runs', RUN_ID);
+  assert.equal(await exists(path.join(dir, 'response.json')), false);
+  assert.equal(
+    await exists(path.join(dir, 'history', 'response-1.json')),
+    true,
+  );
+  assert.equal(calls.length, 1);
+});
+
+void test('resume_pipeline refuses a running run', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  await writeLock(home, RUN_ID, process.pid);
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} is already running`);
+  assert.equal(calls.length, 0);
+});
+
+void test('list_runs caps limit at 100', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const {client} = await connect(home);
+  const rejected = await call(client, 'list_runs', {limit: 101});
+  assert.equal(rejected.isError, true);
+  const runs = json(await call(client, 'list_runs', {limit: 100})) as Array<{
+    runId: string;
+  }>;
+  assert.deepEqual(
+    runs.map(run => run.runId),
+    [RUN_ID],
+  );
+  assert.equal(
+    (json(await call(client, 'list_runs', {})) as unknown[]).length,
+    1,
+  );
+});
+
+void test('defaultSpawner appends output to the log and passes the env', async () => {
+  const home = await makeHome();
+  const script = path.join(home, 'echo.mjs');
+  await writeFile(
+    script,
+    'console.log(JSON.stringify([process.argv.slice(2), process.env.FACTORY_HOME]));\n',
+  );
+  const logFile = path.join(home, 'log.txt');
+  await writeFile(logFile, 'before\n');
+  const pid = defaultSpawner(script, {...process.env, FACTORY_HOME: home})(
+    ['run', 'x'],
+    logFile,
+  );
+  children.push(pid);
+  assert.equal(await waitGone(pid, 5000), true);
+  assert.equal(
+    await readFile(logFile, 'utf8'),
+    `before\n${JSON.stringify([['run', 'x'], home])}\n`,
+  );
+});

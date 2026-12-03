@@ -9,6 +9,7 @@ import {query} from '@anthropic-ai/claude-agent-sdk';
 import type {QueryFn} from './agent.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {PipelineRequest, PipelineResponse} from './contracts.js';
+import {serveMcp} from './mcp-server.js';
 import {resumeRun, runPipeline} from './orchestrator.js';
 import type {PipelineDeps} from './orchestrator.js';
 import {acquireRunLock, releaseRunLockSync} from './run-lock.js';
@@ -29,6 +30,7 @@ export interface CliDeps {
   queryFn: QueryFn;
   factoryHome: string;
   stdout: (s: string) => void;
+  serveMcp?: (factoryHome: string) => Promise<void>;
 }
 
 type Command =
@@ -155,9 +157,13 @@ async function resume(
 
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const command = parseArgs(argv);
-  if (command === undefined || command.kind === 'serve-mcp') {
+  if (command === undefined) {
     deps.stdout(`${USAGE}\n`);
     return 2;
+  }
+  if (command.kind === 'serve-mcp') {
+    await (deps.serveMcp ?? serveMcp)(deps.factoryHome);
+    return 0;
   }
   const pipelineDeps: PipelineDeps = {
     queryFn: deps.queryFn,
