@@ -82,6 +82,16 @@ function installSignalHandlers(runsDir: string, runId: string): () => void {
   };
 }
 
+async function refuseExisting(runsDir: string, runId: string): Promise<void> {
+  const dir = runDir(runsDir, runId);
+  if (
+    (await fileExists(path.join(dir, 'state.json'))) ||
+    (await fileExists(path.join(dir, 'response.json')))
+  ) {
+    throw new Error(`Run ${runId} already exists`);
+  }
+}
+
 async function startRun(
   requestFile: string,
   chosenRunId: string | undefined,
@@ -96,16 +106,11 @@ async function startRun(
   if (!isRunId(runId)) {
     throw new Error(`Invalid run ID ${runId}`);
   }
-  const dir = runDir(runsDir, runId);
-  if (
-    (await fileExists(path.join(dir, 'state.json'))) ||
-    (await fileExists(path.join(dir, 'response.json')))
-  ) {
-    throw new Error(`Run ${runId} already exists`);
-  }
+  await refuseExisting(runsDir, runId);
   await acquireRunLock(runsDir, runId);
   let removeHandlers = () => {};
   try {
+    await refuseExisting(runsDir, runId);
     await saveRequest(runsDir, runId, request);
     removeHandlers = installSignalHandlers(runsDir, runId);
     return await runPipeline(request, deps, {runId});

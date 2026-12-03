@@ -320,7 +320,7 @@ void test('run refuses an invalid --run-id', async () => {
     stdout,
   });
   assert.equal(code, 1);
-  assert.match(out.join(''), /^Error: /);
+  assert.equal(out.join(''), 'Error: Invalid run ID ../x\n');
   assert.equal(await exists(path.join(home, 'runs')), false);
 });
 
@@ -446,10 +446,17 @@ function killGroup(pid: number): void {
   }
 }
 
-async function pgrep(pattern: string): Promise<boolean> {
-  return run('pgrep', ['-f', pattern]).then(
-    () => true,
-    () => false,
+async function pgrepPids(args: string[]): Promise<number[]> {
+  return run('pgrep', args).then(
+    ({stdout}) => stdout.split(/\s+/).filter(Boolean).map(Number),
+    () => [],
+  );
+}
+
+async function processGroup(pid: number): Promise<number | undefined> {
+  return run('ps', ['-o', 'pgid=', '-p', String(pid)]).then(
+    ({stdout}) => Number(stdout.trim()) || undefined,
+    () => undefined,
   );
 }
 
@@ -466,7 +473,10 @@ async function waitFor(
 }
 
 void test('SIGTERM stops the run, its checks and its lock', async () => {
-  const {repo, home} = await makeTarget('sleep 31.7');
+  const {repo, home} = await makeTarget('true');
+  const slowScript = path.join(home, 'slow.sh');
+  await writeFile(slowScript, 'sleep 31.7\n');
+  await writeCheck(home, repo, `sh ${slowScript}`);
   const requestFile = await writeRequest(home, repo);
   const helper = fileURLToPath(
     new URL('./helpers/cli-with-fake.js', import.meta.url),
@@ -476,16 +486,33 @@ void test('SIGTERM stops the run, its checks and its lock', async () => {
     [helper, 'run', requestFile, '--run-id', RUN_ID],
     {
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'ignore', 'pipe'],
       env: {...process.env, FACTORY_HOME: home},
     },
   );
+  const stderr: Buffer[] = [];
+  child.stderr!.on('data', (chunk: Buffer) => stderr.push(chunk));
+  const childErr = () => Buffer.concat(stderr).toString('utf8');
+  const checkGroups = new Set<number>();
+  const findCheck = async () => {
+    for (const pid of await pgrepPids(['-f', slowScript])) {
+      const group = await processGroup(pid);
+      if (group !== undefined) checkGroups.add(group);
+    }
+    return checkGroups.size > 0;
+  };
+  const checkGroupsAlive = async () => {
+    for (const group of checkGroups) {
+      if ((await pgrepPids(['-g', String(group)])).length > 0) return true;
+    }
+    return false;
+  };
   const exited = new Promise<number | null>(resolve =>
     child.on('exit', code => resolve(code)),
   );
   const runFolder = path.join(home, 'runs', RUN_ID);
   try {
-    assert.ok(await waitFor(() => pgrep('sleep 31.7'), 10_000));
+    assert.ok(await waitFor(findCheck, 10_000), childErr());
     process.kill(-child.pid!, 'SIGTERM');
     const code = await Promise.race([
       exited,
@@ -493,16 +520,21 @@ void test('SIGTERM stops the run, its checks and its lock', async () => {
         setTimeout(() => resolve('timeout'), 3_000),
       ),
     ]);
-    assert.equal(code, 130);
+    assert.equal(code, 130, childErr());
     assert.equal(await exists(path.join(runFolder, 'pid')), false);
-    assert.equal(await pgrep('sleep 31.7'), false);
+    assert.equal(
+      await waitFor(async () => !(await checkGroupsAlive()), 1_000),
+      true,
+      childErr(),
+    );
     const state = JSON.parse(
       await readFile(path.join(runFolder, 'state.json'), 'utf8'),
     );
     assert.equal(state.step, 'static_check');
   } finally {
     killGroup(child.pid!);
-    await run('pkill', ['-f', 'sleep 31.7']).catch(() => undefined);
+    await findCheck();
+    for (const group of checkGroups) killGroup(group);
   }
   await writeCheck(home, repo, 'true');
   const {out, stdout} = capture();
