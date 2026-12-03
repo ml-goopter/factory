@@ -3,6 +3,7 @@ import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
 import path from 'node:path';
 
 import {
+  PipelineResponseSchema,
   RunStateSchema,
   type PipelineResponse,
   type RunState,
@@ -32,20 +33,37 @@ export async function saveState(
   await writeJsonAtomic(path.join(runsDir, state.runId, 'state.json'), state);
 }
 
-export async function loadState(
+async function readRunJson(
   runsDir: string,
   runId: string,
-): Promise<RunState> {
+  name: string,
+): Promise<unknown> {
   let text: string;
   try {
-    text = await readFile(path.join(runsDir, runId, 'state.json'), 'utf8');
+    text = await readFile(path.join(runsDir, runId, name), 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
       throw new Error(`Run ${runId} not found`);
     }
     throw error;
   }
-  return RunStateSchema.parse(JSON.parse(text));
+  return JSON.parse(text);
+}
+
+export async function loadState(
+  runsDir: string,
+  runId: string,
+): Promise<RunState> {
+  return RunStateSchema.parse(await readRunJson(runsDir, runId, 'state.json'));
+}
+
+export async function loadResponse(
+  runsDir: string,
+  runId: string,
+): Promise<PipelineResponse> {
+  return PipelineResponseSchema.parse(
+    await readRunJson(runsDir, runId, 'response.json'),
+  );
 }
 
 export async function saveResponse(

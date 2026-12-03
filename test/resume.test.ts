@@ -1,0 +1,165 @@
+import assert from 'node:assert/strict';
+import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {after, test} from 'node:test';
+
+import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
+
+import type {PipelineRequest} from '../src/contracts.js';
+import {resumeRun, runPipeline} from '../src/orchestrator.js';
+import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
+import {loadResponse, loadState} from '../src/run-store.js';
+import {fakeQuery} from './helpers/fake-query.js';
+import type {QueryCall} from './helpers/fake-query.js';
+import {makeTempRepo} from './helpers/temp-repo.js';
+
+const cleanup: string[] = [];
+
+after(async () => {
+  for (const dir of cleanup) {
+    await rm(dir, {recursive: true, force: true});
+  }
+});
+
+async function setup(): Promise<{repo: string; home: string}> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  const home = await mkdtemp(path.join(os.tmpdir(), 'factory-home-'));
+  cleanup.push(repo, home);
+  await mkdir(path.join(home, 'repos'));
+  await writeFile(
+    path.join(home, 'repos', 'target.json'),
+    JSON.stringify({
+      repo,
+      checks: [{name: 'no-bad', command: 'test ! -f bad.txt', fix: 'true'}],
+    }),
+  );
+  return {repo, home};
+}
+
+function request(repo: string): PipelineRequest {
+  return {
+    task: {
+      id: 'greet',
+      title: 'Add greeting',
+      goal: 'Write a greeting file',
+      acceptanceCriteria: ['hello.txt exists'],
+      scope: {include: ['**']},
+    },
+    repo: {path: repo, baseRef: 'main'},
+    limits: {maxRounds: 3},
+  };
+}
+
+function isReview(call: QueryCall): boolean {
+  const prompt = call.options?.systemPrompt;
+  return (
+    typeof prompt === 'object' &&
+    !Array.isArray(prompt) &&
+    prompt.type === 'preset' &&
+    prompt.append === REVIEW_SYSTEM_PROMPT
+  );
+}
+
+const implemented = {
+  session_id: 'impl-sess',
+  structured_output: {
+    status: 'complete',
+    summary: 'done',
+    responses: [],
+    testsRun: [],
+    blockers: [],
+  },
+} as Partial<SDKResultMessage>;
+
+const approved = {
+  session_id: 'review-sess',
+  structured_output: {findings: [], priorStatus: []},
+} as Partial<SDKResultMessage>;
+
+function workingFake() {
+  return fakeQuery(async call => {
+    if (isReview(call)) return approved;
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+}
+
+void test('resumes a run that failed in review and approves it', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const runsDir = path.join(home, 'runs');
+  const saved = await loadState(runsDir, failed.runId);
+  assert.equal(saved.step, 'review');
+  assert.equal((await loadResponse(runsDir, failed.runId)).outcome, 'error');
+
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.runId, failed.runId);
+  assert.equal(response.error, undefined);
+  assert.equal(working.calls.length, 1);
+  assert.ok(isReview(working.calls[0]));
+  assert.equal(response.rounds.length, 1);
+  assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
+  assert.ok(response.commit);
+});
+
+void test('resuming a finished run returns its saved response', async () => {
+  const {repo, home} = await setup();
+  const first = await runPipeline(request(repo), {
+    queryFn: workingFake(),
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'approved');
+  const responseFile = path.join(home, 'runs', first.runId, 'response.json');
+  const stateFile = path.join(home, 'runs', first.runId, 'state.json');
+  const responseBefore = await readFile(responseFile);
+  const stateBefore = await readFile(stateFile);
+
+  const fake = workingFake();
+  const response = await resumeRun(first.runId, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.deepEqual(response, first);
+  assert.equal(fake.calls.length, 0);
+  assert.deepEqual(await readFile(responseFile), responseBefore);
+  assert.deepEqual(await readFile(stateFile), stateBefore);
+});
+
+void test('resuming an unknown run id fails with not found', async () => {
+  const {home} = await setup();
+  await assert.rejects(
+    resumeRun('20261203T101010-abcdef', {
+      queryFn: workingFake(),
+      factoryHome: home,
+    }),
+    {message: 'Run 20261203T101010-abcdef not found'},
+  );
+});
+
+void test('rejects a run id that is not a run id before reading files', async () => {
+  const {home} = await setup();
+  const outside = path.join(home, 'x');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'state.json'), '{}');
+  for (const runId of ['../x', '', '20261203T101010-ABCDEF']) {
+    await assert.rejects(
+      resumeRun(runId, {queryFn: workingFake(), factoryHome: home}),
+      {message: `Run ${runId} not found`},
+    );
+  }
+});

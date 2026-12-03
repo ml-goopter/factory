@@ -16,7 +16,13 @@ import {
 } from './orchestrator-steps.js';
 import type {Ending, StepContext} from './orchestrator-steps.js';
 import {loadRepoProfile, resolveChecks} from './repo-profiles.js';
-import {newRunId, saveResponse, saveState} from './run-store.js';
+import {
+  loadResponse,
+  loadState,
+  newRunId,
+  saveResponse,
+  saveState,
+} from './run-store.js';
 import {runSetup} from './static-check.js';
 
 export interface PipelineDeps {
@@ -157,4 +163,20 @@ export async function continueRun(
     return finish(ctx, ending);
   }
   return finish(ctx, ending, 'done');
+}
+
+const RUN_ID_PATTERN = /^\d{8}T\d{6}-[0-9a-f]{6}$/;
+
+export async function resumeRun(
+  runId: string,
+  deps: PipelineDeps,
+): Promise<PipelineResponse> {
+  if (!RUN_ID_PATTERN.test(runId)) {
+    throw new Error(`Run ${runId} not found`);
+  }
+  const state = await loadState(runsDir(deps), runId);
+  if (state.step === 'done') {
+    return loadResponse(runsDir(deps), runId);
+  }
+  return continueRun(state, deps);
 }
