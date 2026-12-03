@@ -19,27 +19,40 @@ Each round:
 4. factory decides: approve, start the next round, or stop.
 
 On approval factory commits the worktree to the branch `factory/<task.id>`
-with `git commit --no-verify`, so the repo's commit hooks do not run. It
-first checks that the worktree still matches the diff the static check saw.
-The run stops with `blocked`, `max_rounds`, `budget_exceeded` or `error`
-otherwise.
+with `git -c core.hooksPath=/dev/null commit --no-verify`, so no git hook
+runs, including husky-style hooks in the worktree. The commit runs outside
+the sandbox, and hook scripts kept in the repo are files the agent can edit.
+factory first checks that the worktree still matches the diff the static
+check saw. The run stops with `blocked`, `max_rounds`, `budget_exceeded` or
+`error` otherwise.
 
 ## Sandboxing
 
 - The implementation agent runs Bash in the Claude Code sandbox with no
-  unsandboxed escape. Sandboxed Bash runs without asking; edits are allowed
-  inside the worktree only. Anything else that would ask for permission is
-  denied.
+  unsandboxed escape. Sandboxed Bash runs without asking. Edits are allowed
+  inside the worktree, and sandboxed Bash can also write the sandbox's temp
+  directories. Anything else that would ask for permission is denied.
+- The sandbox has no network, so `npm install` or tests that need the
+  network fail inside the agent. Put dependency installs in the profile's
+  `setup`.
 - The review agent runs Bash in the same sandbox, and every command that
   needs approval goes through factory's permission check: read-only git
   commands, the commands the implementation agent listed in `testsRun`, and
   the profile's check commands. Claude Code approves commands it classifies
   as read-only without asking factory, and `Read` can read outside the
-  worktree. factory compares the worktree before and after the review and
-  ends the run with `error` if it changed.
-- Setup, fix and check commands run unsandboxed in the worktree. They run
-  only when every changed file is inside the task scope, but an in-scope
-  change to a file a check executes still runs.
+  worktree. factory compares `git status` and the diff before and after the
+  review and ends the run with `error` if they changed.
+- Setup, fix and check commands run unsandboxed in the worktree. Fix and
+  check commands run only when every changed file git sees is inside the
+  task scope, but an in-scope change to a file a check executes still runs.
+
+### Accepted risk
+
+Agents can edit gitignored files, such as package code in `node_modules`
+outside `node_modules/.bin`. The scope check and both worktree guards see
+only what `git add -A` and `git status` show, so they miss these edits.
+Setup, fix and check commands run outside the sandbox and may load that
+code. This risk is accepted, not guarded.
 
 ## Setup
 
@@ -73,9 +86,13 @@ profile whose `repo` resolves to the request's `repo.path`.
 - The profile or the task must give at least one check. `fix` runs before
   `command`. `when` limits a check to change sets that touch a matching file.
   `timeoutMs` defaults to 300000. `env` adds environment variables.
-- Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND` and
-  `FACTORY_CHANGED_FILES` (a file with one changed path per line).
+- Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF` (the commit the
+  branch started from), `FACTORY_ROUND` and `FACTORY_CHANGED_FILES` (a file
+  with one changed path per line).
 - A task's own `checks` replace the profile's checks.
+- Keep check output such as `.eslintcache` or `tsbuildinfo` gitignored. A
+  check that writes a file git does not ignore changes the worktree, and the
+  worktree guards then fire on every run.
 
 ## Request file
 
@@ -105,6 +122,11 @@ profile whose `repo` resolves to the request's `repo.path`.
 the models above are the defaults. The branch `factory/<task.id>` must not
 exist yet in the repo.
 
+At setup factory resolves `repo.baseRef` to a commit and keeps it for the
+whole run. The worktree branches from that commit, and every diff uses it,
+so moving `main` during a run changes nothing. An unknown ref ends the run
+with `error`: `Base ref <baseRef> not found`.
+
 ## Commands
 
 ```sh
@@ -118,19 +140,27 @@ script from the package root, so a relative request path and the
 
 Both commands print the `PipelineResponse` as JSON. The exit code is 0 when
 the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
-arguments. A run that fails during setup (no profile, branch exists, setup
-command failed) still prints a JSON response with outcome `error` and an
-`error` field. A thrown error, such as a bad request file or an unknown run
-id, prints `Error: <message>` instead of JSON.
+arguments. A run that fails during setup (no profile, base ref not found,
+branch exists, setup command failed) still prints a JSON response with
+outcome `error` and an `error` field. A thrown error, such as a bad request
+file or an unknown run id, prints `Error: <message>` instead of JSON.
 
 `factory resume <runId>` continues a run from the step where it stopped. A
 finished run prints its saved response. A run that failed during setup (no
-profile, branch exists, setup command failed) cannot be resumed. A run that
-failed inside the implementation call resumes the same agent session.
+profile, base ref not found, branch exists, setup command failed) cannot be
+resumed. When the implementation call ends with an SDK result error that
+carries a session id, resume continues that session. A thrown error, such
+as a process or network failure before a session id exists, keeps no
+session, so resume starts a fresh one.
 
-When the guard reports `review agent modified the worktree` or `worktree
-changed since the static check`, the run cannot finish: resume stops at the
-same guard. Remove the run's worktree and branch, then start a new run:
+When the branch already exists, the run fails with:
+
+```text
+Branch factory/<task.id> already exists. Remove its worktree (git -C <repo> worktree remove --force <path>), then delete the branch (git -C <repo> branch -D factory/<task.id>), or use a new task id.
+```
+
+A failed setup command leaves the worktree and branch in place, so a new run
+with the same task id fails this way. Remove the worktree, then the branch:
 
 ```sh
 git -C <repo> worktree remove --force <factoryHome>/work/<runId>
@@ -138,6 +168,13 @@ git -C <repo> branch -D factory/<task.id>
 ```
 
 Or start a new run with a new task id.
+
+When the guard reports `review agent modified the worktree` or `worktree
+changed since the static check`, the run cannot finish: resume stops at a
+worktree guard. After `review agent modified the worktree`, resume stops at
+the pre-review guard with `worktree changed since the static check`. Remove
+the run's worktree and branch with the commands above, then start a new run,
+or use a new task id.
 
 ## Where things go
 
