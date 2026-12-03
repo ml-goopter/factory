@@ -7,7 +7,6 @@ import {
   readdir,
   readFile,
   rm,
-  utimes,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -22,7 +21,11 @@ import type {
   PipelineResponse,
   RunState,
 } from '../src/contracts.js';
-import {createFactoryServer, defaultSpawner} from '../src/mcp-server.js';
+import {
+  createFactoryServer,
+  defaultSpawner,
+  waitCommand,
+} from '../src/mcp-server.js';
 import type {McpDeps} from '../src/mcp-server.js';
 import {lockPath, processStartTime} from '../src/run-lock.js';
 
@@ -492,20 +495,6 @@ void test('pipeline_status escalates to SIGKILL after sigkillAfterMs', async () 
   assert.equal(await waitGone(pid, 2000), true);
 });
 
-void test('pipeline_status ignores a cancel from before the run started', async () => {
-  const home = await makeHome();
-  const pid = spawnGroup('sleep 30');
-  const old = new Date(Date.now() - 60_000);
-  await writeRunFile(home, RUN_ID, 'cancelled.json', {at: old.toISOString()});
-  await utimes(path.join(home, 'runs', RUN_ID, 'cancelled.json'), old, old);
-  await writeLock(home, RUN_ID, pid);
-  const {client} = await connect(home, {sigkillAfterMs: 100});
-  await call(client, 'pipeline_status', {runId: RUN_ID});
-  await new Promise(resolve => setTimeout(resolve, 200));
-  assert.equal(isAlive(pid), true);
-  process.kill(-pid, 'SIGKILL');
-});
-
 void test('resume_pipeline refuses a run that failed during setup', async () => {
   const home = await makeHome();
   await writeRunFile(home, RUN_ID, 'request.json', sampleRequest());
@@ -607,5 +596,52 @@ void test('defaultSpawner appends output to the log and passes the env', async (
   assert.equal(
     await readFile(logFile, 'utf8'),
     `before\n${JSON.stringify([['run', 'x'], home])}\n`,
+  );
+});
+
+const CLI_PATH = '/opt/factory/build/src/cli.js';
+
+void test('start_pipeline returns waitCommand', async () => {
+  const home = await makeHome();
+  const {client} = await connect(home, {cliPath: CLI_PATH});
+  const result = json(
+    await call(client, 'start_pipeline', {request: sampleRequest()}),
+  ) as {runId: string; waitCommand: string};
+  assert.match(
+    result.waitCommand,
+    new RegExp(`^FACTORY_HOME='.*' '.*' '.*cli\\.js' wait ${result.runId}$`),
+  );
+  assert.equal(
+    result.waitCommand,
+    `FACTORY_HOME='${home}' '${process.execPath}' '${CLI_PATH}' wait ${result.runId}`,
+  );
+});
+
+void test('resume_pipeline returns waitCommand', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const {client} = await connect(home, {cliPath: CLI_PATH});
+  const result = json(
+    await call(client, 'resume_pipeline', {runId: RUN_ID}),
+  ) as {runId: string; waitCommand: string};
+  assert.equal(result.runId, RUN_ID);
+  assert.match(
+    result.waitCommand,
+    new RegExp(`^FACTORY_HOME='.*' '.*' '.*cli\\.js' wait ${RUN_ID}$`),
+  );
+});
+
+void test('start_pipeline omits waitCommand without a cliPath', async () => {
+  const {client} = await connect(await makeHome());
+  const result = json(
+    await call(client, 'start_pipeline', {request: sampleRequest()}),
+  ) as Record<string, unknown>;
+  assert.equal('waitCommand' in result, false);
+});
+
+void test('waitCommand quotes a path containing a single quote', () => {
+  assert.equal(
+    waitCommand("/tmp/it's home", "/opt/o'k/cli.js", RUN_ID),
+    `FACTORY_HOME='/tmp/it'\\''s home' '${process.execPath}' '/opt/o'\\''k/cli.js' wait ${RUN_ID}`,
   );
 });

@@ -2,16 +2,19 @@
 import {realpathSync, rmdirSync} from 'node:fs';
 import {readFile, stat} from 'node:fs/promises';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 import {query} from '@anthropic-ai/claude-agent-sdk';
 
 import type {QueryFn} from './agent.js';
+import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {PipelineRequest, PipelineResponse} from './contracts.js';
 import {resumeRun, runPipeline} from './orchestrator.js';
 import type {PipelineDeps} from './orchestrator.js';
 import {acquireRunLock, releaseRunLockSync} from './run-lock.js';
+import {readRunStatus} from './run-status.js';
 import {
   archiveResponse,
   isRunId,
@@ -23,18 +26,21 @@ import {
 import {killAllShellChildren} from './shell.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+const DEFAULT_WAIT_INTERVAL_MS = 5000;
 
 export interface CliDeps {
   queryFn: QueryFn;
   factoryHome: string;
   stdout: (s: string) => void;
   serveMcp?: (factoryHome: string) => Promise<void>;
+  sleep?: (ms: number) => Promise<void>;
 }
 
 type Command =
   | {kind: 'run'; requestFile: string; runId?: string}
   | {kind: 'resume'; runId: string}
+  | {kind: 'wait'; runId: string; intervalMs: number}
   | {kind: 'serve-mcp'};
 
 function parseArgs(argv: string[]): Command | undefined {
@@ -49,7 +55,23 @@ function parseArgs(argv: string[]): Command | undefined {
   if (command === 'resume' && args.length === 1) {
     return {kind: 'resume', runId: args[0]};
   }
+  if (command === 'wait') {
+    return parseWait(args);
+  }
   if (command === 'serve-mcp' && args.length === 0) return {kind: 'serve-mcp'};
+  return undefined;
+}
+
+function parseWait(args: string[]): Command | undefined {
+  if (args.length === 1) {
+    return {kind: 'wait', runId: args[0], intervalMs: DEFAULT_WAIT_INTERVAL_MS};
+  }
+  if (args.length === 3 && args[1] === '--interval' && /^\d+$/.test(args[2])) {
+    const intervalMs = Number(args[2]);
+    if (Number.isSafeInteger(intervalMs) && intervalMs > 0) {
+      return {kind: 'wait', runId: args[0], intervalMs};
+    }
+  }
   return undefined;
 }
 
@@ -154,6 +176,27 @@ async function resume(
   }
 }
 
+async function waitForRun(
+  runId: string,
+  intervalMs: number,
+  runsDir: string,
+  deps: CliDeps,
+): Promise<number> {
+  const sleep = deps.sleep ?? ((ms: number) => delay(ms));
+  for (;;) {
+    const status = await readRunStatus(runsDir, runId);
+    if (status.status !== 'running') {
+      deps.stdout(`${JSON.stringify(status, null, 2)}\n`);
+      return 0;
+    }
+    await escalateCancel(runsDir, runId, {
+      now: new Date(),
+      sigkillAfterMs: DEFAULT_SIGKILL_AFTER_MS,
+    });
+    await sleep(intervalMs);
+  }
+}
+
 export async function main(argv: string[], deps: CliDeps): Promise<number> {
   const command = parseArgs(argv);
   if (command === undefined) {
@@ -171,6 +214,9 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   };
   const runsDir = path.resolve(deps.factoryHome, 'runs');
   try {
+    if (command.kind === 'wait') {
+      return await waitForRun(command.runId, command.intervalMs, runsDir, deps);
+    }
     const response =
       command.kind === 'run'
         ? await startRun(

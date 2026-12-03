@@ -7,6 +7,7 @@ import {
   readFile,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -21,13 +22,18 @@ import {main} from '../src/cli.js';
 import {PipelineResponseSchema} from '../src/contracts.js';
 import {emptyLedger} from '../src/decide.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
-import {acquireRunLock, releaseRunLockSync} from '../src/run-lock.js';
+import {
+  acquireRunLock,
+  lockPath,
+  processStartTime,
+  releaseRunLockSync,
+} from '../src/run-lock.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory wait <runId> [--interval <ms>] | factory serve-mcp';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -559,4 +565,268 @@ void test('SIGTERM stops the run, its checks and its lock', async () => {
   assert.equal(code, 0, out.join(''));
   const response = PipelineResponseSchema.parse(JSON.parse(out.join('')));
   assert.equal(response.outcome, 'approved');
+});
+
+const WAIT_RUN_ID = '20261203T120000-abc123';
+
+function waitState(step: string): Record<string, unknown> {
+  return {
+    runId: WAIT_RUN_ID,
+    request: {
+      task: {
+        id: 't1',
+        title: 'Title',
+        goal: 'Goal',
+        acceptanceCriteria: ['works'],
+        scope: {include: ['src/**']},
+      },
+      repo: {path: '/tmp/repo', baseRef: 'main'},
+      limits: {maxRounds: 2},
+    },
+    worktreePath: `/tmp/work/${WAIT_RUN_ID}`,
+    baseCommit: '0123456789abcdef0123456789abcdef01234567',
+    round: 1,
+    step,
+    rounds: [],
+    spentUsd: 0.5,
+    ledger: {open: [], nits: [], nextId: 1},
+  };
+}
+
+async function waitRunDir(home: string): Promise<string> {
+  const dir = path.join(home, 'runs', WAIT_RUN_ID);
+  await mkdir(dir, {recursive: true});
+  return dir;
+}
+
+async function writeWaitLock(home: string, pid: number): Promise<string> {
+  const processStart = await processStartTime(pid);
+  assert.ok(processStart);
+  const file = lockPath(path.join(home, 'runs'), WAIT_RUN_ID);
+  await writeFile(
+    file,
+    JSON.stringify({pid, runId: WAIT_RUN_ID, processStart}),
+  );
+  return file;
+}
+
+function waitSleeper(onSleep: (n: number, ms: number) => Promise<void>): {
+  sleeps: number[];
+  sleep: (ms: number) => Promise<void>;
+} {
+  const sleeps: number[] = [];
+  return {
+    sleeps,
+    sleep: async ms => {
+      sleeps.push(ms);
+      if (sleeps.length > 200) throw new Error('wait did not stop');
+      await onSleep(sleeps.length, ms);
+    },
+  };
+}
+
+void test('wait prints the status once a run finishes', async () => {
+  const home = await makeHome();
+  const dir = await waitRunDir(home);
+  await writeFile(
+    path.join(dir, 'state.json'),
+    JSON.stringify(waitState('done')),
+  );
+  const lock = await writeWaitLock(home, process.pid);
+  const {sleeps, sleep} = waitSleeper(async n => {
+    if (n === 2) {
+      await writeFile(
+        path.join(dir, 'response.json'),
+        JSON.stringify({
+          runId: WAIT_RUN_ID,
+          outcome: 'approved',
+          branch: 'factory/t1',
+          worktreePath: `/tmp/work/${WAIT_RUN_ID}`,
+          openFindings: [],
+          nits: [],
+          rounds: [],
+          totalCostUsd: 1,
+        }),
+      );
+      await rm(lock);
+    }
+  });
+  const {out, stdout} = capture();
+  const code = await main(['wait', WAIT_RUN_ID], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    sleep,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(sleeps, [5000, 5000]);
+  assert.equal(out.length, 1);
+  const status = JSON.parse(out.join('')) as {status: string; outcome: string};
+  assert.equal(status.status, 'finished');
+  assert.equal(status.outcome, 'approved');
+});
+
+void test('wait passes --interval to sleep', async () => {
+  const home = await makeHome();
+  const dir = await waitRunDir(home);
+  await writeFile(
+    path.join(dir, 'state.json'),
+    JSON.stringify(waitState('review')),
+  );
+  const lock = await writeWaitLock(home, process.pid);
+  const {sleeps, sleep} = waitSleeper(async () => {
+    await rm(lock, {force: true});
+  });
+  const {out, stdout} = capture();
+  const code = await main(['wait', WAIT_RUN_ID, '--interval', '250'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    sleep,
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(sleeps, [250]);
+  assert.equal(
+    (JSON.parse(out.join('')) as {status: string}).status,
+    'stopped',
+  );
+});
+
+void test('wait returns for stopped, cancelled and failed_to_start', async () => {
+  const cases: Array<[string, (dir: string) => Promise<void>]> = [
+    [
+      'stopped',
+      async dir => {
+        await writeFile(
+          path.join(dir, 'state.json'),
+          JSON.stringify(waitState('review')),
+        );
+      },
+    ],
+    [
+      'cancelled',
+      async dir => {
+        const state = path.join(dir, 'state.json');
+        await writeFile(state, JSON.stringify(waitState('review')));
+        const old = new Date(Date.now() - 60_000);
+        await utimes(state, old, old);
+        await writeFile(
+          path.join(dir, 'cancelled.json'),
+          JSON.stringify({at: new Date().toISOString()}),
+        );
+      },
+    ],
+    [
+      'failed_to_start',
+      async dir => {
+        await writeFile(path.join(dir, 'log.txt'), 'boom\n');
+      },
+    ],
+  ];
+  for (const [expected, setup] of cases) {
+    const home = await makeHome();
+    await setup(await waitRunDir(home));
+    const {sleeps, sleep} = waitSleeper(async () => {});
+    const {out, stdout} = capture();
+    const code = await main(['wait', WAIT_RUN_ID], {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+      sleep,
+    });
+    assert.equal(code, 0, expected);
+    assert.deepEqual(sleeps, [], expected);
+    assert.equal(
+      (JSON.parse(out.join('')) as {status: string}).status,
+      expected,
+    );
+  }
+});
+
+void test('wait reports an unknown run', async () => {
+  for (const runId of ['20260101T000000-abcdef', 'not-a-run']) {
+    const home = await makeHome();
+    const {out, stdout} = capture();
+    const code = await main(['wait', runId], {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+      sleep: async () => {
+        throw new Error('should not sleep');
+      },
+    });
+    assert.equal(code, 1);
+    assert.equal(out.join(''), `Error: Run ${runId} not found\n`);
+  }
+});
+
+void test('wait prints usage for a bad --interval or extra arguments', async () => {
+  const bad = [
+    ['wait'],
+    ['wait', WAIT_RUN_ID, '--interval'],
+    ['wait', WAIT_RUN_ID, '--interval', '0'],
+    ['wait', WAIT_RUN_ID, '--interval', '-5'],
+    ['wait', WAIT_RUN_ID, '--interval', '1.5'],
+    ['wait', WAIT_RUN_ID, '--interval', 'abc'],
+    ['wait', WAIT_RUN_ID, '--every', '10'],
+    ['wait', WAIT_RUN_ID, 'extra'],
+  ];
+  for (const argv of bad) {
+    const home = await makeHome();
+    const {out, stdout} = capture();
+    const code = await main(argv, {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+    });
+    assert.equal(code, 2, argv.join(' '));
+    assert.equal(out.join(''), `${USAGE}\n`);
+  }
+});
+
+void test('wait escalates a cancelled run that ignores SIGTERM', async () => {
+  const home = await makeHome();
+  const dir = await waitRunDir(home);
+  const child = spawn('sh', ['-c', 'trap "" TERM; sleep 30'], {
+    detached: true,
+    stdio: 'ignore',
+  });
+  child.unref();
+  const pid = child.pid;
+  assert.ok(pid);
+  try {
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await writeWaitLock(home, pid);
+    await writeFile(
+      path.join(dir, 'cancelled.json'),
+      JSON.stringify({at: new Date(Date.now() - 20_000).toISOString()}),
+    );
+    process.kill(-pid, 'SIGTERM');
+    const {sleeps, sleep} = waitSleeper(
+      () => new Promise(resolve => setTimeout(resolve, 50)),
+    );
+    const {out, stdout} = capture();
+    const code = await main(['wait', WAIT_RUN_ID, '--interval', '50'], {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+      sleep,
+    });
+    assert.equal(code, 0);
+    assert.ok(sleeps.length >= 1);
+    let alive = true;
+    try {
+      process.kill(pid, 0);
+    } catch {
+      alive = false;
+    }
+    assert.equal(alive, false);
+    assert.equal(out.length, 1);
+    assert.notEqual(
+      (JSON.parse(out.join('')) as {status: string}).status,
+      'running',
+    );
+  } finally {
+    killGroup(pid);
+  }
 });
