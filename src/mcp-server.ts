@@ -82,13 +82,21 @@ async function mtimeMs(file: string): Promise<number | undefined> {
   }
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
+function sendSignal(target: number, signal: NodeJS.Signals): boolean {
   try {
-    process.kill(-pid, signal);
+    process.kill(target, signal);
+    return true;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ESRCH') {
       throw error;
     }
+    return false;
+  }
+}
+
+function signalGroup(pid: number, signal: NodeJS.Signals): void {
+  if (!sendSignal(-pid, signal)) {
+    sendSignal(pid, signal);
   }
 }
 
@@ -154,18 +162,10 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     'start_pipeline',
     {
       description:
-        'Start a detached factory run for a PipelineRequest. Returns the run ID, branch and worktree path.',
-      inputSchema: {request: z.unknown()},
+        'Start a detached factory run for a PipelineRequest. Returns the run ID, branch and worktree path at once; read progress with pipeline_status and the outcome with pipeline_result.',
+      inputSchema: {request: PipelineRequestSchema},
     },
-    async ({request}) => {
-      const parsed = PipelineRequestSchema.safeParse(request);
-      if (!parsed.success) {
-        const issues = parsed.error.issues.map(
-          issue => `${issue.path.join('.') || '(root)'}: ${issue.message}`,
-        );
-        throw new Error(`Invalid request:\n${issues.join('\n')}`);
-      }
-      const valid = parsed.data;
+    async ({request: valid}) => {
       if (!path.isAbsolute(valid.repo.path)) {
         throw new Error('repo.path must be absolute');
       }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {spawn} from 'node:child_process';
+import {execFile, spawn} from 'node:child_process';
 import {
   access,
   mkdir,
@@ -211,6 +211,21 @@ void test('tools/list returns the six tool names', async () => {
   ]);
 });
 
+void test('start_pipeline publishes the request schema', async () => {
+  const {client} = await connect(await makeHome());
+  const {tools} = await client.listTools();
+  const start = tools.find(tool => tool.name === 'start_pipeline');
+  const request = (
+    start?.inputSchema.properties as Record<
+      string,
+      {properties?: Record<string, unknown>}
+    >
+  ).request;
+  assert.ok(request.properties?.task);
+  assert.ok(request.properties?.repo);
+  assert.deepEqual(start?.inputSchema.required, ['request']);
+});
+
 void test('start_pipeline writes request.json and spawns run with --run-id', async () => {
   const home = await makeHome();
   const {client, calls} = await connect(home);
@@ -241,7 +256,9 @@ void test('start_pipeline rejects an invalid request and creates no run folder',
     request: {task: {id: 't1'}},
   });
   assert.equal(result.isError, true);
+  assert.match(text(result), /Input validation error/);
   assert.match(text(result), /repo/);
+  assert.match(text(result), /acceptanceCriteria/);
   assert.deepEqual(await readdir(path.join(home, 'runs')), []);
   assert.equal(calls.length, 0);
 });
@@ -337,6 +354,27 @@ void test('cancel_pipeline signals the process group', async () => {
     await readFile(path.join(home, 'runs', RUN_ID, 'cancelled.json'), 'utf8'),
   ) as {at: string};
   assert.ok(!Number.isNaN(Date.parse(cancelled.at)));
+});
+
+void test('cancel_pipeline signals the pid when it does not lead a group', async () => {
+  const home = await makeHome();
+  const leader = spawnGroup('sleep 30 & echo $! ; wait');
+  const pid = await new Promise<number>((resolve, reject) => {
+    const deadline = Date.now() + 2000;
+    const poll = () => {
+      execFile('pgrep', ['-P', String(leader), 'sleep'], (error, stdout) => {
+        const found = Number(stdout.trim().split('\n')[0]);
+        if (!error && found > 0) return resolve(found);
+        if (Date.now() > deadline) return reject(new Error('no child'));
+        setTimeout(poll, 50);
+      });
+    };
+    poll();
+  });
+  await writeLock(home, RUN_ID, pid);
+  const {client} = await connect(home);
+  json(await call(client, 'cancel_pipeline', {runId: RUN_ID}));
+  assert.equal(await waitGone(pid, 2000), true);
 });
 
 void test('pipeline_status escalates to SIGKILL after sigkillAfterMs', async () => {
