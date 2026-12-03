@@ -155,7 +155,7 @@ Without a linked `bin`, use `npm start -- run request.json`. npm runs the
 script from the package root, so a relative request path and the
 `FACTORY_HOME` fallback resolve there.
 
-Both commands print the `PipelineResponse` as JSON. The exit code is 0 when
+`factory run` and `factory resume` print the `PipelineResponse` as JSON. The exit code is 0 when
 the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
 arguments. A run that fails during setup (no profile, base ref not found,
 branch exists, setup command failed) still prints a JSON response with
@@ -210,6 +210,10 @@ set.
 - `runs/<runId>/state.json` is the run state, saved after every step.
 - `runs/<runId>/response.json` is the final response.
 - `runs/<runId>/pid` is the run lock, present while a process runs the run.
+- `runs/<runId>/spawned.json` (`{"pid", "processStart", "at"}`) is written
+  by the MCP server right after it starts a `factory run` or
+  `factory resume` process, so the run counts as running before that
+  process takes its lock.
 - `runs/<runId>/log.txt` holds the output of a run started through the MCP
   server.
 - `runs/<runId>/cancelled.json` (`{"at": <ISO time>}`) is written by
@@ -218,6 +222,9 @@ set.
   there on resume.
 - `work/<runId>` is the git worktree for the run, on branch
   `factory/<task.id>`.
+
+Keep `FACTORY_HOME` on a local filesystem: the run lock is made with a
+hard link, which some network filesystems do not support.
 
 `runs/` and `work/` are git-ignored. factory does not remove worktrees,
 including those of runs started through the MCP server; use the
@@ -230,9 +237,11 @@ when done.
 anything: `runs/<runId>/pid` holds the process ID, the run ID and the
 process start time. The lock counts as live only while that process exists
 and still has the same start time, so a reused process ID is treated as
-stale and its file is replaced. While a live lock exists, a second
-`factory run --run-id` or `factory resume` for the same run fails with
-`Error: Run <runId> is already running`.
+stale and its file is replaced. While a live lock exists, `factory resume`
+for the same run fails with `Error: Run <runId> is already running`.
+`factory run --run-id` on an existing run fails with `Error: Run <runId>
+already exists`, or with `Error: Run <runId> is already running` while the
+first run is still in setup and has no `state.json` yet.
 
 The lock is removed when the process exits. On SIGTERM or SIGINT the
 process kills the setup, fix and check commands it started, removes the
@@ -284,12 +293,13 @@ Errors come back as MCP tool errors with a plain message.
   spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?}`.
   `openFindings` lists the open blocking findings and `nits` is a count.
   `status` is decided in this order:
-  1. `running`: the run lock is live. `step` is the step from `state.json`,
-     or `starting` before it exists.
+  1. `running`: the run lock is live, or the process the server started
+     (`spawned.json`) is still alive with the same start time. `step` is
+     the step from `state.json`, or `starting` before it exists.
   2. `finished`: `response.json` exists. `outcome` and `error` come from
      it. `resumable` is true when `state.json` exists and is not `done`.
   3. `cancelled` or `stopped`: `state.json` exists and is not `done`, and
-     no process holds the lock. `cancelled` when `cancelled.json` is newer
+     no run process is alive. `cancelled` when `cancelled.json` is newer
      than `state.json`, else `stopped` (the process died or was killed
      without `cancel_pipeline`). Both are resumable.
   4. `failed_to_start`: the run folder has no `state.json` or
@@ -301,8 +311,8 @@ Errors come back as MCP tool errors with a plain message.
   `response.json`. A run that is `running`, `stopped` or `cancelled`, or
   has no `response.json`, is the error `Run <runId> has not finished`.
 - `cancel_pipeline({runId})` returns `{runId, cancelled: true}`. See
-  [Cancel](#cancel). A run with no live lock is the error
-  `Run <runId> is not running`.
+  [Cancel](#cancel). A run with no live lock and no live spawned process
+  is the error `Run <runId> is not running`.
 - `resume_pipeline({runId})` returns `{runId}`. A running run is the
   error `Run <runId> is already running`. A run that is done, or has no
   `state.json` (it failed during setup), is the error
@@ -317,24 +327,29 @@ Errors come back as MCP tool errors with a plain message.
 
 ### Run cap
 
-`FACTORY_MAX_RUNS` caps the runs that hold a live lock across every session
-using the same `FACTORY_HOME`. The default is 20; a value that is not a
-positive integer falls back to 20. Set it in the `env` of the `.mcp.json`
-entry. `start_pipeline` and `resume_pipeline` refuse a run at the cap with
-`Too many runs (<n> running, cap <cap>)`; nothing is queued. The check
-counts lock files, so two starts at the same moment can go one over the
-cap. Runs started with `factory run` by hand count toward the cap but are
-not limited by it.
+`FACTORY_MAX_RUNS` caps the runs that have started or are starting: runs
+with a live lock, or whose process the server started (`spawned.json`) is
+still alive. The default is 20; a value that is not a positive integer
+falls back to 20. Set it in the `env` of the `.mcp.json` entry.
+`start_pipeline` and `resume_pipeline` refuse a run at the cap with
+`Too many runs (<n> running, cap <cap>)`; nothing is queued. One server
+handles its starts one at a time, so parallel calls in one session stay
+within the cap; starts from separate servers in the same instant can still
+slip past it. Runs started with `factory run` by hand count toward the cap
+only when they use the same `FACTORY_HOME`, and are not limited by it.
 
 ### Cancel
 
 `cancel_pipeline` stops the run now, like a crash. It writes
 `runs/<runId>/cancelled.json` and sends SIGTERM to the run's process group,
 then returns without waiting. The run process kills its setup, fix and
-check commands, removes its lock and exits with code 130; the agent process
-gets the SIGTERM directly. If a later `pipeline_status` or
-`cancel_pipeline` call finds the lock still live more than 10 seconds after
-`cancelled.json` was written, it sends SIGKILL to the group.
+check commands, removes its lock and exits with code 130. For runs started
+by the MCP server the agent process gets the SIGTERM directly; for runs
+started by hand the SDK stops its agent process when the CLI exits. A run
+that has not taken its lock yet is signalled through the process recorded
+in `spawned.json`. If a later `pipeline_status` or `cancel_pipeline` call
+finds the run still alive more than 10 seconds after `cancelled.json` was
+written, it sends SIGKILL to the group.
 
 - The run keeps its last saved step and shows as `cancelled`. Resume it
   with `resume_pipeline` or `factory resume <runId>`.
