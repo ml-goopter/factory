@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {closeSync, openSync} from 'node:fs';
-import {mkdir} from 'node:fs/promises';
+import {mkdir, readFile, realpath} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -15,7 +15,12 @@ import {
   readLiveProcess,
   signalGroup,
 } from './cancel-escalation.js';
-import {PipelineRequestSchema} from './contracts.js';
+import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
+import {
+  parseRepoProfile,
+  profilePath,
+  requireRepoRoot,
+} from './repo-profiles.js';
 import {recordSpawned} from './run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from './run-status.js';
 import {
@@ -86,6 +91,46 @@ function requireRunId(runId: string): void {
   if (!isRunId(runId)) {
     throw new Error(`Run ${runId} not found`);
   }
+}
+
+async function requireRepoPath(repoPath: string): Promise<void> {
+  if (!path.isAbsolute(repoPath)) {
+    throw new Error('repoPath must be absolute');
+  }
+  await realpath(repoPath);
+  await requireRepoRoot(repoPath);
+}
+
+async function readRepoProfile(repoPath: string) {
+  const file = profilePath(repoPath);
+  let raw: string;
+  try {
+    raw = await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {path: file, exists: false};
+    }
+    throw error;
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      path: file,
+      exists: true,
+      error: `Invalid repo profile ${file}: ${message}`,
+    };
+  }
+  const {profile, error} = parseRepoProfile(value);
+  return profile
+    ? {path: file, exists: true, profile}
+    : {
+        path: file,
+        exists: true,
+        error: `Invalid repo profile ${file}: ${error}`,
+      };
 }
 
 export function createFactoryServer(deps: McpDeps): McpServer {
@@ -245,6 +290,34 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
     async ({limit}) =>
       jsonResult(await listRuns(runsDir, limit ?? DEFAULT_LIST_LIMIT)),
+  );
+
+  server.registerTool(
+    'get_repo_profile',
+    {
+      description:
+        'Read the repo profile from <repo>/.factory.json. repoPath must be the absolute path of the repository root. Returns {path, exists: false} when the file is missing, {path, exists: true, profile} when it is valid, and {path, exists: true, error} when it is not valid JSON or fails the profile schema.',
+      inputSchema: {repoPath: z.string()},
+    },
+    async ({repoPath}) => {
+      await requireRepoPath(repoPath);
+      return jsonResult(await readRepoProfile(repoPath));
+    },
+  );
+
+  server.registerTool(
+    'save_repo_profile',
+    {
+      description:
+        'Validate a repo profile and write it as .factory.json at the repository root, overwriting any existing file. repoPath must be the absolute path of the repository root. Returns {path}. It never commits or runs git commands that change state; the file is left uncommitted.',
+      inputSchema: {repoPath: z.string(), profile: RepoProfileSchema},
+    },
+    async ({repoPath, profile}) => {
+      await requireRepoPath(repoPath);
+      const file = profilePath(repoPath);
+      await writeJsonAtomic(file, profile);
+      return jsonResult({path: file});
+    },
   );
 
   return server;

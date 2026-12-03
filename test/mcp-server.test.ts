@@ -6,7 +6,9 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
+  symlink,
   writeFile,
 } from 'node:fs/promises';
 import os from 'node:os';
@@ -28,6 +30,7 @@ import {
 } from '../src/mcp-server.js';
 import type {McpDeps} from '../src/mcp-server.js';
 import {lockPath, processStartTime} from '../src/run-lock.js';
+import {makeTempRepo} from './helpers/temp-repo.js';
 
 const dirs: string[] = [];
 const children: number[] = [];
@@ -201,15 +204,17 @@ async function waitGone(pid: number, ms: number): Promise<boolean> {
   return !isAlive(pid);
 }
 
-void test('tools/list returns the six tool names', async () => {
+void test('tools/list returns the eight tool names', async () => {
   const {client} = await connect(await makeHome());
   const {tools} = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'cancel_pipeline',
+    'get_repo_profile',
     'list_runs',
     'pipeline_result',
     'pipeline_status',
     'resume_pipeline',
+    'save_repo_profile',
     'start_pipeline',
   ]);
 });
@@ -644,4 +649,262 @@ void test('waitCommand quotes a path containing a single quote', () => {
     waitCommand("/tmp/it's home", "/opt/o'k/cli.js", RUN_ID),
     `FACTORY_HOME='/tmp/it'\\''s home' '${process.execPath}' '/opt/o'\\''k/cli.js' wait ${RUN_ID}`,
   );
+});
+
+const PROFILE = {
+  setup: ['npm ci'],
+  checks: [{name: 'typecheck', command: 'npx tsc --noEmit'}],
+};
+
+async function tempRepo(files: Record<string, string> = {}): Promise<string> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n', ...files});
+  dirs.push(repo);
+  return repo;
+}
+
+async function plainDir(): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-plain-'));
+  dirs.push(dir);
+  return dir;
+}
+
+void test('get_repo_profile returns a valid profile', async () => {
+  const repo = await tempRepo({'.factory.json': JSON.stringify(PROFILE)});
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(
+    json(await call(client, 'get_repo_profile', {repoPath: repo})),
+    {path: path.join(repo, '.factory.json'), exists: true, profile: PROFILE},
+  );
+});
+
+void test('get_repo_profile reports a missing file', async () => {
+  const repo = await tempRepo();
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(
+    json(await call(client, 'get_repo_profile', {repoPath: repo})),
+    {path: path.join(repo, '.factory.json'), exists: false},
+  );
+});
+
+void test('get_repo_profile reports an invalid file', async () => {
+  const repo = await tempRepo({
+    '.factory.json': JSON.stringify({checks: [], repo: '/x'}),
+  });
+  const file = path.join(repo, '.factory.json');
+  const {client} = await connect(await makeHome());
+  const result = json(
+    await call(client, 'get_repo_profile', {repoPath: repo}),
+  ) as {path: string; exists: boolean; profile?: unknown; error: string};
+  assert.equal(result.path, file);
+  assert.equal(result.exists, true);
+  assert.equal(result.profile, undefined);
+  assert.ok(result.error.startsWith(`Invalid repo profile ${file}: `));
+  assert.match(result.error, /Unrecognized key/);
+  assert.match(result.error, /repo/);
+});
+
+void test('get_repo_profile reports a file that is not JSON', async () => {
+  const repo = await tempRepo({'.factory.json': '{not json'});
+  const file = path.join(repo, '.factory.json');
+  const {client} = await connect(await makeHome());
+  const result = json(
+    await call(client, 'get_repo_profile', {repoPath: repo}),
+  ) as {path: string; exists: boolean; profile?: unknown; error: string};
+  assert.equal(result.exists, true);
+  assert.equal(result.profile, undefined);
+  assert.ok(result.error.startsWith(`Invalid repo profile ${file}: `));
+});
+
+void test('get_repo_profile refuses a relative path', async () => {
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'get_repo_profile', {repoPath: 'repo'});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'repoPath must be absolute');
+});
+
+void test('get_repo_profile refuses a subfolder and a non-repo folder', async () => {
+  const repo = await tempRepo({'sub/file.txt': 'x\n'});
+  const root = await realpath(repo);
+  const {client} = await connect(await makeHome());
+  const sub = await call(client, 'get_repo_profile', {
+    repoPath: path.join(repo, 'sub'),
+  });
+  assert.equal(sub.isError, true);
+  assert.equal(text(sub), `repo.path must be the repository root (${root})`);
+  const plain = await call(client, 'get_repo_profile', {
+    repoPath: await plainDir(),
+  });
+  assert.equal(plain.isError, true);
+  assert.match(text(plain), /git rev-parse --show-toplevel failed/);
+});
+
+void test('get_repo_profile names a path that does not exist', async () => {
+  const missing = path.join(await plainDir(), 'missing');
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'get_repo_profile', {repoPath: missing});
+  assert.equal(result.isError, true);
+  assert.match(text(result), /ENOENT/);
+  assert.ok(text(result).includes(missing));
+  assert.doesNotMatch(text(result), /spawn git/);
+});
+
+void test('get_repo_profile accepts a symlink to the repo root', async () => {
+  const repo = await tempRepo({'.factory.json': JSON.stringify(PROFILE)});
+  const link = path.join(await plainDir(), 'link');
+  await symlink(repo, link);
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(
+    json(await call(client, 'get_repo_profile', {repoPath: link})),
+    {path: path.join(link, '.factory.json'), exists: true, profile: PROFILE},
+  );
+});
+
+void test('save_repo_profile writes .factory.json with 2-space JSON and a trailing newline', async () => {
+  const repo = await tempRepo();
+  const file = path.join(repo, '.factory.json');
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(
+    json(
+      await call(client, 'save_repo_profile', {
+        repoPath: repo,
+        profile: PROFILE,
+      }),
+    ),
+    {path: file},
+  );
+  assert.equal(
+    await readFile(file, 'utf8'),
+    JSON.stringify(PROFILE, null, 2) + '\n',
+  );
+  assert.deepEqual((await readdir(repo)).sort(), [
+    '.factory.json',
+    '.git',
+    'README.md',
+  ]);
+});
+
+void test('save_repo_profile overwrites an existing file', async () => {
+  const repo = await tempRepo({'.factory.json': JSON.stringify(PROFILE)});
+  const file = path.join(repo, '.factory.json');
+  const {client} = await connect(await makeHome());
+  const next = {checks: [{name: 'test', command: 'npm test'}]};
+  json(
+    await call(client, 'save_repo_profile', {repoPath: repo, profile: next}),
+  );
+  assert.equal(
+    await readFile(file, 'utf8'),
+    JSON.stringify(next, null, 2) + '\n',
+  );
+});
+
+void test('save_repo_profile refuses an invalid profile and writes nothing', async () => {
+  const repo = await tempRepo();
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: repo,
+    profile: {checks: [{name: 'x'}], repo: '/x'},
+  });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /Input validation error/);
+  assert.equal(await exists(path.join(repo, '.factory.json')), false);
+});
+
+void test('save_repo_profile refuses a relative path', async () => {
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: 'repo',
+    profile: PROFILE,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'repoPath must be absolute');
+});
+
+void test('save_repo_profile refuses a subfolder and writes nothing', async () => {
+  const repo = await tempRepo({'sub/file.txt': 'x\n'});
+  const root = await realpath(repo);
+  const {client} = await connect(await makeHome());
+  const sub = path.join(repo, 'sub');
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: sub,
+    profile: PROFILE,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `repo.path must be the repository root (${root})`);
+  assert.equal(await exists(path.join(sub, '.factory.json')), false);
+  assert.equal(await exists(path.join(repo, '.factory.json')), false);
+});
+
+void test('save_repo_profile refuses a non-repo folder and writes nothing', async () => {
+  const dir = await plainDir();
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: dir,
+    profile: PROFILE,
+  });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /git rev-parse --show-toplevel failed/);
+  assert.deepEqual(await readdir(dir), []);
+});
+
+void test('save_repo_profile does not create a missing repo folder', async () => {
+  const parent = await plainDir();
+  const missing = path.join(parent, 'a', 'b');
+  const {client} = await connect(await makeHome());
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: missing,
+    profile: PROFILE,
+  });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /ENOENT/);
+  assert.ok(text(result).includes(missing));
+  assert.deepEqual(await readdir(parent), []);
+});
+
+void test('save_repo_profile publishes the profile schema', async () => {
+  const {client} = await connect(await makeHome());
+  const {tools} = await client.listTools();
+  const save = tools.find(tool => tool.name === 'save_repo_profile');
+  const profile = (
+    save?.inputSchema.properties as Record<
+      string,
+      {properties?: Record<string, unknown>}
+    >
+  ).profile;
+  assert.ok(profile.properties?.checks);
+  assert.ok(profile.properties?.setup);
+  assert.deepEqual(save?.inputSchema.required?.slice().sort(), [
+    'profile',
+    'repoPath',
+  ]);
+});
+
+void test('save_repo_profile accepts checks []', async () => {
+  const repo = await tempRepo();
+  const file = path.join(repo, '.factory.json');
+  const {client} = await connect(await makeHome());
+  json(
+    await call(client, 'save_repo_profile', {
+      repoPath: repo,
+      profile: {checks: []},
+    }),
+  );
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), {checks: []});
+});
+
+void test('save_repo_profile leaves git state unchanged', async () => {
+  const repo = await tempRepo();
+  const {client} = await connect(await makeHome());
+  const status = async () =>
+    new Promise<string>((resolve, reject) =>
+      execFile(
+        'git',
+        ['status', '--porcelain', '--untracked-files=all'],
+        {cwd: repo},
+        (error, stdout) => (error ? reject(error) : resolve(stdout)),
+      ),
+    );
+  json(
+    await call(client, 'save_repo_profile', {repoPath: repo, profile: PROFILE}),
+  );
+  assert.equal(await status(), '?? .factory.json\n');
 });
