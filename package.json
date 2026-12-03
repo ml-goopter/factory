@@ -1,0 +1,30 @@
+{
+  "name": "factory",
+  "version": "1.0.0",
+  "description": "Agent orchestration on the Claude Agent SDK",
+  "scripts": {
+    "build": "tsc",
+    "start": "node build/src/index.js",
+    "dev": "tsc --watch",
+    "typecheck": "tsc --noEmit",
+    "lint": "gts lint",
+    "fix": "gts fix",
+    "clean": "gts clean",
+    "test": "tsc && node --test 'build/test/**/*.test.js'",
+    "check": "npm run typecheck && npm run lint && npm test"
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "gts": "^7.0.0",
+    "typescript": "^5.6.3"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "^0.3.334"
+  },
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  }
+}
