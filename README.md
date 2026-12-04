@@ -129,7 +129,8 @@ else:
   present only when above 0, and the run's total is `subagents` in
   `pipeline_status`.
 - The review agent has none of this: no `Agent`, no `Skill`, no caller
-  prompt and no caller skills.
+  prompt and no caller skills. It also runs with `strictMcpConfig`, so no
+  MCP servers (such as claude.ai connectors) load into a review.
 
 Whether subagents keep the sandbox and `acceptEdits`, and whether their
 cost is in the call's cost, is not yet verified with a live run.

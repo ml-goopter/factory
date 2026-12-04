@@ -76,6 +76,7 @@ export async function runReview(
     },
     canUseTool: reviewPermission(req, ctx.staticCommands),
     settingSources: [],
+    strictMcpConfig: true,
     maxTurns: 60,
     systemPrompt: {
       type: 'preset',

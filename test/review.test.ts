@@ -167,6 +167,7 @@ void test('runReview passes the documented options and never resumes', async () 
       allowUnsandboxedCommands: false,
     },
     settingSources: [],
+    strictMcpConfig: true,
     maxTurns: 60,
     systemPrompt: {
       type: 'preset',
