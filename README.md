@@ -104,11 +104,15 @@ else:
   search) goes to a `factory-worker`; small or tightly coupled work it does
   itself. Two running subagents never get overlapping files, it checks a
   subagent's changes before it reports, and it owns the final response.
-- Only the implementation agent itself runs tests. It never calls
-  `run_tests` in the same turn as starting subagents or while one is
-  running, and runs the tests once over the combined change after the
-  workers finish. A test run snapshots and restores the whole worktree,
-  so a run alongside a subagent would undo that subagent's edits.
+- Only the implementation agent itself runs tests. A test run snapshots
+  and restores the whole worktree, so a run alongside a subagent would
+  undo that subagent's edits. Two things keep them apart: the CLI never
+  runs `run_tests` alongside another tool call (it is not marked
+  read-only, so it is not concurrency-safe), and background tasks are
+  off, so an `Agent` call returns only when its subagent is done. On top
+  of that, the prompt tells the agent never to call `run_tests` in the
+  same turn as starting subagents or while one is running, and to run
+  the tests once over the combined change after the workers finish.
 - No built-in agent types (`general-purpose`, `Explore`, `Plan` and the
   rest are turned off), no forks (`Agent(fork)` is disallowed), no nesting
   (a `factory-worker` has no `Agent` tool and the spawn depth is capped
@@ -122,18 +126,27 @@ else:
 - MCP servers are not discovered from the caller's skills folder or
   elsewhere (`strictMcpConfig`); the only MCP tool is factory's own
   `run_tests`, when the profile has `tests`.
-- factory counts the subagents each implementation call starts. Only
-  subagents that actually started count; an `Agent` call that was denied
-  is not counted. The count is in the round as
+- factory counts, per implementation call, the `factory-worker`
+  subagents that finished without an error (a denied, refused or failed
+  `Agent` call is not counted). The count is in the round as
   `implementation.subagents` (and `staticRetry.implementation.subagents`),
-  present only when above 0, and the run's total is `subagents` in
-  `pipeline_status`.
+  present only when above 0, and the run's total over the finished
+  implementation calls is `subagents` in `pipeline_status`.
 - The review agent has none of this: no `Agent`, no `Skill`, no caller
   prompt and no caller skills. It also runs with `strictMcpConfig`, so no
   MCP servers (such as claude.ai connectors) load into a review.
 
-Whether subagents keep the sandbox and `acceptEdits`, and whether their
-cost is in the call's cost, is not yet verified with a live run.
+Live-verified on 2026-12-04 (run 20261204T225140-ec6464): the agent
+started only `factory-worker`; the worker's Bash ran in the sandbox; the
+worker had no `run_tests`; the worker's cost was in the call's cost; the
+caller prompt reached both the main agent and the worker; and the
+reviewer was untouched. Not yet seen live: a worker using `Edit` or
+`Write` (it used Bash), and an attempted fork.
+
+Known: a `factory-worker` sees the Claude Code CLI's bundled skills next
+to the caller skills. The SDK's agent definition has no filter for this
+(its `skills` field only preloads skills), so factory cannot turn them
+off.
 
 ## Setup
 
@@ -410,11 +423,14 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   renamed into place, so a failed copy leaves no `caller/` folder. A
   `caller/` folder left by an earlier attempt that has no `state.json` is
   removed first; next to a `state.json` it is kept and the run ends with
-  `error` `Run copy exists: <path>`. Every implementation call, resumed
-  ones included, reads only those copies, so editing or deleting the originals after the run started
-  changes nothing. A resume ends the run with `error`
-  `Run copy missing: <path>` when the prompt copy is missing, or when
-  `skills/<name>/SKILL.md` is missing for any skill in the run's copy.
+  `error` `Run copy exists: <path>`. The copy also lists its skills in
+  `caller/skills.json`. Every implementation call, resumed ones included,
+  reads only those copies, so editing or deleting the originals after the
+  run started changes nothing. A resume ends the run with `error`
+  `Run copy missing: <path>` when the prompt copy is missing, when a skill
+  listed in `skills.json` has no folder in the copy, or when
+  `skills/<name>/SKILL.md` is missing for any skill in the run's copy. A
+  copy made before `skills.json` existed loads the skill folders present.
 
 The checks refuse a request with one of these errors (`<p>` is the path as
 given, `<name>` the skill folder):
@@ -633,8 +649,9 @@ Errors come back as MCP tool errors with a plain message.
   preferred over the first check), taken
   from `response.json` when it exists, else `state.json`; it is absent
   when no gate has run. `subagents` is the number of `factory-worker`
-  subagents over every round's implementation and static retry calls,
-  from the same file; it is absent when there were none.
+  subagents that finished without an error over every finished
+  implementation and static retry call, from the same file; it is absent
+  when there were none.
   `status` is decided in this order:
   1. `running`: the run lock is live, or the process the server started
      (`spawned.json`) is still alive with the same start time. `step` is

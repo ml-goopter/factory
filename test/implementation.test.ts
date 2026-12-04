@@ -469,7 +469,7 @@ void test('the worker prompt carries the factory rules for a subagent', () => {
     'push',
     'branches',
     'files you changed',
-    'You cannot run tests; the main agent runs them after you finish.',
+    'Do not run the test suite; the main agent runs it after you finish.',
     'Say which test files you added or changed.',
   ]) {
     assert.ok(WORKER_SYSTEM_PROMPT.includes(phrase), phrase);

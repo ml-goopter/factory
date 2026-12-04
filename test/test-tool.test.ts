@@ -291,6 +291,25 @@ void test('the run_tests tool is always loaded, never deferred', async () => {
   }
 });
 
+void test('the run_tests tool is not marked read-only, so the CLI never runs it alongside other tools', async () => {
+  const dir = await repo();
+  const server = testToolServer(
+    runner(dir, {command: 'true {suites}', suitePattern: '[a-z]+'}),
+  );
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'test', version: '1.0.0'});
+  await server.instance.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    const {tools} = await client.listTools();
+    assert.equal(tools.length, 1);
+    assert.equal(tools[0].annotations?.readOnlyHint, undefined);
+  } finally {
+    await client.close();
+  }
+});
+
 void test('the tool returns the run result as JSON', async () => {
   const dir = await repo();
   const result = await callTool(

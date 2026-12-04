@@ -244,6 +244,60 @@ void test('a link inside a skill that stays in its folder is copied as content',
   );
 });
 
+void test('a file named ..foo with a link to it inside its folder is copied', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeFile(path.join(skillsDir, 'greet', '..foo'), 'dots');
+  await symlink(
+    path.join(skillsDir, 'greet', '..foo'),
+    path.join(skillsDir, 'greet', 'alias'),
+  );
+  await copyCallerFiles(requestWith({skillsDir}), runPath);
+  assert.equal(
+    await readFile(
+      path.join(runPath, 'caller', 'plugin', 'skills', 'greet', 'alias'),
+      'utf8',
+    ),
+    'dots',
+  );
+});
+
+void test('the copy lists its skills in skills.json', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(skillsDir, 'alpha', skillText('alpha'));
+  await copyCallerFiles(requestWith({skillsDir}), runPath);
+  assert.deepEqual(
+    JSON.parse(
+      await readFile(path.join(runPath, 'caller', 'skills.json'), 'utf8'),
+    ),
+    ['alpha', 'greet'],
+  );
+});
+
+void test('a listed skill whose copied folder is gone is refused on load', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(skillsDir, 'alpha', skillText('alpha'));
+  const request = requestWith({skillsDir});
+  await copyCallerFiles(request, runPath);
+  const copy = path.join(runPath, 'caller', 'plugin', 'skills', 'alpha');
+  await rm(copy, {recursive: true});
+  await assert.rejects(loadCallerFiles(request, runPath), {
+    message: `Run copy missing: ${copy}`,
+  });
+});
+
+void test('a copy without skills.json loads the folders present', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(skillsDir, 'alpha', skillText('alpha'));
+  const request = requestWith({skillsDir});
+  await copyCallerFiles(request, runPath);
+  await rm(path.join(runPath, 'caller', 'skills.json'));
+  await rm(path.join(runPath, 'caller', 'plugin', 'skills', 'alpha'), {
+    recursive: true,
+  });
+  const loaded = await loadCallerFiles(request, runPath);
+  assert.deepEqual(loaded?.plugin?.skills, ['caller:greet']);
+});
+
 void test('a SKILL.md with a byte order mark is accepted', async () => {
   const {skillsDir, runPath} = await fixture();
   await writeSkill(skillsDir, 'bom', '\ufeff' + skillText('bom'));

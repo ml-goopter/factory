@@ -40,6 +40,7 @@ interface ValidatedFiles {
 const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const PROMPT_FIELD = 'implementation.systemPromptFile';
 const SKILLS_FIELD = 'implementation.skillsDir';
+const SKILLS_LIST = 'skills.json';
 
 export function callerDir(runPath: string): string {
   return path.join(runPath, 'caller');
@@ -56,8 +57,9 @@ function notCopyable(name: string, code: string): Error {
 function isWithin(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return (
-    relative === '' ||
-    (!relative.startsWith('..') && !path.isAbsolute(relative))
+    relative !== '..' &&
+    !relative.startsWith('..' + path.sep) &&
+    !path.isAbsolute(relative)
   );
 }
 
@@ -310,6 +312,10 @@ export async function copyCallerFiles(
     }
     if (skills) {
       await writePlugin(path.join(temp, 'plugin'), skills);
+      await writeFile(
+        path.join(temp, SKILLS_LIST),
+        JSON.stringify(skills.map(skill => skill.name)) + '\n',
+      );
     }
     await rename(temp, callerDir(runPath));
   } catch (error) {
@@ -350,6 +356,19 @@ async function readCopy<T>(copy: string, read: () => Promise<T>): Promise<T> {
   }
 }
 
+async function listedSkills(dir: string): Promise<string[]> {
+  let text: string;
+  try {
+    text = await readFile(path.join(dir, SKILLS_LIST), 'utf8');
+  } catch (error) {
+    if (isMissing(error)) {
+      return [];
+    }
+    throw error;
+  }
+  return JSON.parse(text) as string[];
+}
+
 export async function loadCallerFiles(
   request: PipelineRequest,
   runPath: string,
@@ -374,6 +393,11 @@ export async function loadCallerFiles(
       .filter(entry => entry.isDirectory())
       .map(entry => entry.name)
       .sort();
+    for (const listed of await listedSkills(dir)) {
+      if (!names.includes(listed)) {
+        throw new Error(`Run copy missing: ${path.join(skillsPath, listed)}`);
+      }
+    }
     for (const name of names) {
       const skillFile = path.join(skillsPath, name, 'SKILL.md');
       await readCopy(skillFile, () => access(skillFile, constants.R_OK));

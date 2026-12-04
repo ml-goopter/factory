@@ -46,8 +46,8 @@ export const WORKER_SYSTEM_PROMPT =
   'one part of a task, inside the task scope the parent names, and you ' +
   'do not touch files outside it. Never create, change or delete ' +
   '.factory.json at the repository root. Never run git commit or git ' +
-  'push, and never create or change branches. You cannot run tests; the ' +
-  'main agent runs them after you finish. Say which test files you added ' +
+  'push, and never create or change branches. Do not run the test suite; ' +
+  'the main agent runs it after you finish. Say which test files you added ' +
   'or changed. Finish with a short report of the files you changed.';
 
 function withCallerPrompt(text: string, callerPrompt?: string): string {
