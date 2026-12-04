@@ -25,16 +25,16 @@ const ALLOWED_TOOLS = ['Read', 'Glob', 'Grep'];
 
 export const WORKER_AGENT = 'factory-worker';
 
-export const RUN_ENV: Record<string, string> = {
+export const RUN_ENV: Readonly<Record<string, string>> = Object.freeze({
   CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1',
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
   CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '3',
-};
+});
 
 const WORKER_DESCRIPTION =
   'Implements one independent, well-defined part of the task in this ' +
   'worktree, or runs a broad read-only search, and reports the files it ' +
-  'changed and the tests it ran.';
+  'changed. It cannot run tests.';
 
 export async function runImplementation(
   req: ImplementationRequest,
@@ -55,10 +55,7 @@ export async function runImplementation(
   },
 ): Promise<AgentCall<ImplementationRequest, ImplementationResponse>> {
   const plugin = ctx.caller?.plugin;
-  const prompts = {
-    tests: ctx.tests?.spec,
-    callerPrompt: ctx.caller?.systemPrompt,
-  };
+  const callerPrompt = ctx.caller?.systemPrompt;
   const options: Options = {
     cwd: ctx.worktreePath,
     model: ctx.model.model,
@@ -82,14 +79,14 @@ export async function runImplementation(
     systemPrompt: {
       type: 'preset',
       preset: 'claude_code',
-      append: implementationAppend(prompts),
+      append: implementationAppend({tests: ctx.tests?.spec, callerPrompt}),
     },
     agents: {
       [WORKER_AGENT]: {
         description: WORKER_DESCRIPTION,
-        prompt: workerPrompt(prompts),
+        prompt: workerPrompt({callerPrompt}),
         model: 'inherit',
-        disallowedTools: ['Agent'],
+        disallowedTools: ['Agent', RUN_TESTS_TOOL],
       },
     },
     env: {...process.env, ...RUN_ENV},

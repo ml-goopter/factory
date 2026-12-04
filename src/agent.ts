@@ -15,13 +15,31 @@ export interface AgentRun<T> {
 
 const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
 
-function subagentStarts(message: SDKMessage): number {
+function subagentUses(message: SDKMessage): string[] {
   if (message.type !== 'assistant' || message.parent_tool_use_id !== null) {
+    return [];
+  }
+  return message.message.content
+    .filter(block => block.type === 'tool_use')
+    .filter(block => SUBAGENT_TOOLS.has(block.name))
+    .map(block => block.id);
+}
+
+function startedSubagents(message: SDKMessage, pending: Set<string>): number {
+  if (message.type !== 'user' || message.parent_tool_use_id !== null) {
     return 0;
   }
-  return message.message.content.filter(
-    block => block.type === 'tool_use' && SUBAGENT_TOOLS.has(block.name),
-  ).length;
+  const content = message.message.content;
+  if (typeof content === 'string') return 0;
+  let started = 0;
+  for (const block of content) {
+    if (block.type !== 'tool_result' || !pending.has(block.tool_use_id)) {
+      continue;
+    }
+    pending.delete(block.tool_use_id);
+    if (block.is_error !== true) started += 1;
+  }
+  return started;
 }
 
 export class AgentRunError extends Error {
@@ -52,6 +70,7 @@ export async function runStructuredAgent<T>(params: {
   };
   let sessionId = '';
   let subagents = 0;
+  const pending = new Set<string>();
   for await (const message of params.queryFn({
     prompt: params.prompt,
     options,
@@ -59,7 +78,8 @@ export async function runStructuredAgent<T>(params: {
     if ('session_id' in message && typeof message.session_id === 'string') {
       sessionId = message.session_id;
     }
-    subagents += subagentStarts(message);
+    for (const id of subagentUses(message)) pending.add(id);
+    subagents += startedSubagents(message, pending);
     if (message.type !== 'result') continue;
     const costUsd = message.total_cost_usd;
     if (message.subtype !== 'success') {

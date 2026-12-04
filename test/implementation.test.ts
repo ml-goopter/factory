@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import type {SDKMessage} from '@anthropic-ai/claude-agent-sdk';
-
 import type {CallerFiles} from '../src/caller-files.js';
 import type {
   ImplementationRequest,
@@ -24,7 +22,11 @@ import {
   workerPrompt,
 } from '../src/prompts.js';
 import {RUN_TESTS_TOOL} from '../src/test-tool.js';
-import {fakeQuery} from './helpers/fake-query.js';
+import {
+  fakeQuery,
+  toolResultMessage,
+  toolUseMessage,
+} from './helpers/fake-query.js';
 
 const TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
 const ALLOWED = ['Read', 'Glob', 'Grep'];
@@ -104,7 +106,7 @@ void test('round 1 passes the documented options without resume', async () => {
         description,
         prompt: workerPrompt({}),
         model: 'inherit',
-        disallowedTools: ['Agent'],
+        disallowedTools: ['Agent', RUN_TESTS_TOOL],
       },
     },
   });
@@ -286,11 +288,20 @@ const caller: CallerFiles = {
   plugin: {path: '/runs/x/caller/plugin', skills: ['caller:greet']},
 };
 
-void test('the agent env keeps PATH and sets the subagent switches', async () => {
+void test('the agent env passes process.env through and sets the subagent switches', async () => {
   const queryFn = fakeQuery(() => ({structured_output: response}));
   await runImplementation(request(), {worktreePath: '/w', model, queryFn});
   const env = queryFn.calls[0].options?.env ?? {};
   assert.equal(env.PATH, process.env.PATH);
+  const passed = Object.keys(process.env).filter(key => !(key in RUN_ENV));
+  assert.ok(passed.length > 0);
+  for (const key of passed) {
+    assert.equal(env[key], process.env[key], key);
+  }
+  assert.deepEqual(
+    Object.keys(env).sort(),
+    [...new Set([...Object.keys(process.env), ...Object.keys(RUN_ENV)])].sort(),
+  );
   assert.equal(env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS, '1');
   assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
   assert.equal(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS, '3');
@@ -299,6 +310,20 @@ void test('the agent env keeps PATH and sets the subagent switches', async () =>
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '3',
   });
+  assert.ok(Object.isFrozen(RUN_ENV));
+});
+
+void test('the worker cannot start subagents or run tests', async () => {
+  const queryFn = fakeQuery(() => ({structured_output: response}));
+  await runImplementation(request(), {
+    worktreePath: '/w',
+    model,
+    queryFn,
+    tests: testsContext(),
+  });
+  const agent = queryFn.calls[0].options?.agents?.[WORKER_AGENT];
+  assert.deepEqual(agent?.disallowedTools, ['Agent', RUN_TESTS_TOOL]);
+  assert.ok(!('tools' in (agent ?? {})));
 });
 
 void test('without caller files there are no plugins, skills or Skill tool', async () => {
@@ -348,7 +373,7 @@ void test('a caller prompt without skills adds no plugin or Skill tool', async (
   assert.ok(appendOf(options).endsWith('\n\nUSE TABS'));
 });
 
-void test('tests and caller files together put the tests prompt before the caller text', async () => {
+void test('tests and caller files: the tests prompt goes to the main agent only, before the caller text', async () => {
   const queryFn = fakeQuery(() => ({structured_output: response}));
   await runImplementation(request(), {
     worktreePath: '/w',
@@ -368,11 +393,9 @@ void test('tests and caller files together put the tests prompt before the calle
     implementationAppend({tests: testSpec, callerPrompt: 'USE TABS'}),
   );
   const worker = workerPromptOf(options);
-  assert.ok(worker.includes(testsText));
-  assert.equal(
-    worker,
-    workerPrompt({tests: testSpec, callerPrompt: 'USE TABS'}),
-  );
+  assert.ok(!worker.includes(testsText));
+  assert.ok(!worker.includes('run_tests'));
+  assert.equal(worker, workerPrompt({callerPrompt: 'USE TABS'}));
 });
 
 void test('a resumed call passes the same agents, system prompt and plugins as round 1', async () => {
@@ -411,8 +434,8 @@ void test('implementationAppend and workerPrompt join their parts in order', () 
   );
   assert.equal(workerPrompt({}), WORKER_SYSTEM_PROMPT);
   assert.equal(
-    workerPrompt({tests: testSpec, callerPrompt: 'X'}),
-    `${WORKER_SYSTEM_PROMPT} ${implementationTestsPrompt(testSpec)}\n\nX`,
+    workerPrompt({callerPrompt: 'X'}),
+    `${WORKER_SYSTEM_PROMPT}\n\nX`,
   );
 });
 
@@ -424,8 +447,12 @@ void test('the delegation prompt names the worker and says when to use it', () =
     'read-only search',
     'yourself',
     'overlapping files',
-    "Check each subagent's changes",
+    "check each subagent's changes",
     'final JSON response',
+    'Subagents cannot run tests',
+    'in the same turn as you start subagents',
+    'while any subagent is running',
+    'run the tests once over the combined change',
   ]) {
     assert.ok(DELEGATION_PROMPT.includes(phrase), phrase);
   }
@@ -440,28 +467,22 @@ void test('the worker prompt carries the factory rules for a subagent', () => {
     'push',
     'branches',
     'files you changed',
-    'tests you ran',
+    'You cannot run tests; the main agent runs them after you finish.',
+    'Say which test files you added or changed.',
   ]) {
     assert.ok(WORKER_SYSTEM_PROMPT.includes(phrase), phrase);
   }
 });
 
-function agentUse(parent: string | null, name = 'Agent'): SDKMessage {
-  return {
-    type: 'assistant',
-    parent_tool_use_id: parent,
-    session_id: 'sess-1',
-    uuid: '00000000-0000-0000-0000-000000000000',
-    message: {
-      role: 'assistant',
-      content: [{type: 'tool_use', id: 'tu-x', name, input: {}}],
-    },
-  } as unknown as SDKMessage;
-}
-
-void test('the returned call counts the top-level subagent starts', async () => {
+void test('the returned call counts the top-level subagents that started', async () => {
   const queryFn = fakeQuery(() => ({structured_output: response}), {
-    before: [agentUse(null), agentUse(null), agentUse('tu-1')],
+    before: [
+      toolUseMessage(null, [{id: 'tu-1', name: 'Agent'}]),
+      toolUseMessage(null, [{id: 'tu-2', name: 'Agent'}]),
+      toolUseMessage('tu-1', [{id: 'tu-3', name: 'Agent'}]),
+      toolResultMessage('tu-1', [{id: 'tu-3'}]),
+      toolResultMessage(null, [{id: 'tu-1'}, {id: 'tu-2', isError: false}]),
+    ],
   });
   const call = await runImplementation(request(), {
     worktreePath: '/w',
