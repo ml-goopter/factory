@@ -7,7 +7,10 @@ import {
   FindingSchema,
   ImplementationResponseSchema,
   PipelineRequestSchema,
+  RepoProfileSchema,
   ReviewAgentOutputSchema,
+  TaskSchema,
+  TestSpecSchema,
 } from '../src/contracts.js';
 
 const validRequest = {
@@ -97,4 +100,88 @@ void test('default models', () => {
     implementation: {model: 'claude-opus-5-5', effort: 'high'},
     review: {model: 'claude-opus-5-5', effort: 'xhigh'},
   });
+});
+
+const validSpec = {command: "run '{suites}'", suitePattern: '^[a-z]+$'};
+
+void test('test spec accepts a command with one suites placeholder', () => {
+  assert.equal(TestSpecSchema.safeParse(validSpec).success, true);
+});
+
+void test('test spec refuses a command without the suites placeholder', () => {
+  const result = TestSpecSchema.safeParse({...validSpec, command: 'run'});
+  assert.equal(result.success, false);
+});
+
+void test('test spec refuses a command with the suites placeholder twice', () => {
+  const result = TestSpecSchema.safeParse({
+    ...validSpec,
+    command: 'run {suites} {suites}',
+  });
+  assert.equal(result.success, false);
+});
+
+void test('test spec refuses a suite pattern that does not compile', () => {
+  const result = TestSpecSchema.safeParse({...validSpec, suitePattern: '(['});
+  assert.equal(result.success, false);
+});
+
+void test('test spec refuses unknown keys', () => {
+  const result = TestSpecSchema.safeParse({...validSpec, extra: 1});
+  assert.equal(result.success, false);
+});
+
+void test('task accepts test suites', () => {
+  const result = TaskSchema.safeParse({
+    ...validRequest.task,
+    tests: {suites: ['a']},
+  });
+  assert.equal(result.success, true);
+});
+
+void test('task tests refuse unknown keys', () => {
+  const result = TaskSchema.safeParse({
+    ...validRequest.task,
+    tests: {suites: [], command: 'x'},
+  });
+  assert.equal(result.success, false);
+});
+
+void test('repo profile accepts a test spec', () => {
+  const result = RepoProfileSchema.safeParse({
+    checks: [],
+    tests: {...validSpec, item: 'x[{suite}]', join: ' ', timeoutMs: 1000},
+  });
+  assert.equal(result.success, true);
+});
+
+const validImplementationResponse = {
+  status: 'complete',
+  summary: 's',
+  responses: [],
+  testsRun: [],
+  blockers: [],
+};
+
+void test('implementation response parses without test suites', () => {
+  const result = ImplementationResponseSchema.safeParse(
+    validImplementationResponse,
+  );
+  assert.equal(result.success, true);
+});
+
+void test('implementation response accepts test suites', () => {
+  const result = ImplementationResponseSchema.safeParse({
+    ...validImplementationResponse,
+    testSuites: [{suite: '@a/unit/x', file: 'static/tests/x.test.js'}],
+  });
+  assert.equal(result.success, true);
+});
+
+void test('implementation response draft-07 JSON schema builds', () => {
+  const schema = z.toJSONSchema(ImplementationResponseSchema, {
+    target: 'draft-7',
+  }) as {properties: Record<string, unknown>; required: string[]};
+  assert.ok('testSuites' in schema.properties);
+  assert.equal(schema.required.includes('testSuites'), false);
 });

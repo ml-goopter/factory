@@ -31,6 +31,44 @@ export const StaticCheckOutcomeSchema = z
   .strict();
 export type StaticCheckOutcome = z.infer<typeof StaticCheckOutcomeSchema>;
 
+export const TestSpecSchema = z
+  .object({
+    command: z
+      .string()
+      .refine(command => command.split('{suites}').length === 2, {
+        message: 'command must contain {suites} exactly once',
+      }),
+    suitePattern: z.string().refine(
+      pattern => {
+        try {
+          new RegExp(pattern);
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      {message: 'suitePattern must compile as a regular expression'},
+    ),
+    item: z.string().optional(),
+    join: z.string().optional(),
+    timeoutMs: z.number().optional(),
+    env: z.record(z.string(), z.string()).optional(),
+  })
+  .strict();
+export type TestSpec = z.infer<typeof TestSpecSchema>;
+
+export const AgentTestRunSchema = z
+  .object({
+    suites: z.array(z.string()),
+    exitCode: z.number(),
+    durationMs: z.number(),
+    changedFiles: z.array(z.string()),
+    outputTail: z.string(),
+    at: z.string(),
+  })
+  .strict();
+export type AgentTestRun = z.infer<typeof AgentTestRunSchema>;
+
 export const TaskSchema = z
   .object({
     id: z.string(),
@@ -45,6 +83,10 @@ export const TaskSchema = z
       .strict(),
     context: z.string().optional(),
     checks: z.array(StaticCheckSchema).optional(),
+    tests: z
+      .object({suites: z.array(z.string())})
+      .strict()
+      .optional(),
   })
   .strict();
 export type Task = z.infer<typeof TaskSchema>;
@@ -140,6 +182,9 @@ export const ImplementationResponseSchema = z
         .strict(),
     ),
     blockers: z.array(z.string()),
+    testSuites: z
+      .array(z.object({suite: z.string(), file: z.string()}).strict())
+      .optional(),
   })
   .strict();
 export type ImplementationResponse = z.infer<
@@ -248,9 +293,11 @@ export const RoundSchema = z
       .object({
         implementation: ImplementationCallSchema,
         staticCheck: StaticCheckStepSchema,
+        agentTestRuns: z.array(AgentTestRunSchema).optional(),
       })
       .strict()
       .optional(),
+    agentTestRuns: z.array(AgentTestRunSchema).optional(),
     review: agentCallSchema(
       ReviewRequestSchema,
       ReviewResponseSchema,
@@ -311,6 +358,7 @@ export const RunStateSchema = z
     rounds: z.array(RoundSchema),
     spentUsd: z.number(),
     ledger: FindingLedgerSchema,
+    pendingTestRuns: z.array(AgentTestRunSchema).optional(),
     error: z.string().optional(),
   })
   .strict();
@@ -320,6 +368,7 @@ export const RepoProfileSchema = z
   .object({
     setup: z.array(z.string()).optional(),
     checks: z.array(StaticCheckSchema),
+    tests: TestSpecSchema.optional(),
   })
   .strict();
 export type RepoProfile = z.infer<typeof RepoProfileSchema>;
