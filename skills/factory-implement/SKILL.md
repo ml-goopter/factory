@@ -97,7 +97,7 @@ Show one block with:
 - whenever the profile has `tests` (existing or drafted) and its command does not run the tests inside a container (judge from the command; when unsure, treat it as host-run): the line "The agent will be able to run code it writes outside the sandbox through run_tests.";
 - when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit;
 - when the request has `implementation`: the prompt file path with its size, and the skills folder path with its skill names as `caller:<name>`, followed by the line "The implementation agent and its subagents get this prompt after factory's rules and can use these skills; the reviewer does not. factory copies them into the run, so later edits do not affect it." and the line "The agent and its subagents can read every copied file, everything inside each skill folder included.";
-- always: the line "The implementation agent may start factory-worker subagents in the same worktree and sandbox; their cost counts toward the run's cost and budget."
+- always: the line "The implementation agent may start factory-worker subagents in the same worktree and sandbox; their cost counts toward the run's cost and budget. Only the implementation agent itself runs tests."
 
 Then ask: "Start this run?"
 
@@ -127,7 +127,7 @@ Report:
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
 - the number of rounds and the total cost (`totalCostUsd`);
 - when the run had a test gate, per round: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none (static checks or scope failed first, or no suites were gated), and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
-- per round, the number of factory-worker subagents: `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
+- per round, the number of factory-worker subagents started: `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
 - open findings, blocking first, each with its file and a one-line summary;
 - the nits count;
 - on `approved`: the branch and the commit;

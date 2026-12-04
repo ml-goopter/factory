@@ -22,11 +22,11 @@ Report:
 
 - the status, and the step and round while it is `running`;
 - `lastTests` from the status when present: the round, passed or failed, and the duration;
-- `subagents` from the status when present, as the number of factory-worker subagents so far;
+- `subagents` from the status when present, as the number of factory-worker subagents started so far;
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
 - the number of rounds and the cost (`totalCostUsd`, or `spentUsd` before the run finished);
 - when the run had a test gate, per round from the result: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none, and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
-- per round from the result, the number of factory-worker subagents: `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
+- per round from the result, the number of factory-worker subagents started: `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
 - open findings, blocking first, each with its file and a one-line summary;
 - the nits count;
 - on `approved`: the branch and the commit;

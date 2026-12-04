@@ -94,16 +94,20 @@ else:
 - `factory-worker`'s prompt is factory's worker rules: work in this git
   worktree, inside the task scope the parent names; never create, change
   or delete `.factory.json` at the repository root; never commit, push or
-  change branches; finish with a short report of the files changed and the
-  tests run. The `run_tests` instructions follow when the profile has
-  `tests`, and the caller's system prompt comes last, when the request has
-  one. The subagent uses the implementation agent's model and tools,
-  `run_tests` and caller skills included.
+  change branches; finish with a short report of the files changed. The
+  caller's system prompt comes last, when the request has one. The
+  subagent uses the implementation agent's model and tools, caller skills
+  included, but not `Agent` and not `run_tests`.
 - The implementation agent's prompt says when to delegate: an independent,
   well-defined part (separate files or modules, or a broad read-only
   search) goes to a `factory-worker`; small or tightly coupled work it does
   itself. Two running subagents never get overlapping files, it checks a
   subagent's changes before it reports, and it owns the final response.
+- Only the implementation agent itself runs tests. It never calls
+  `run_tests` in the same turn as starting subagents or while one is
+  running, and runs the tests once over the combined change after the
+  workers finish. A test run snapshots and restores the whole worktree,
+  so a run alongside a subagent would undo that subagent's edits.
 - No built-in agent types (`general-purpose`, `Explore`, `Plan` and the
   rest are turned off), no forks (`Agent(fork)` is disallowed), no nesting
   (a `factory-worker` has no `Agent` tool), foreground only (background
@@ -112,22 +116,21 @@ else:
 - Subagents edit the same worktree, in the same sandbox, with the same
   `acceptEdits` permission mode as the implementation agent.
 - Their cost is part of the implementation call's cost and counts toward
-  `maxBudgetUsd`. Their `run_tests` calls share the run's one-at-a-time rule
-  and the limit of 10 calls per implementation call.
+  `maxBudgetUsd`.
 - MCP servers are not discovered from the caller's skills folder or
   elsewhere (`strictMcpConfig`); the only MCP tool is factory's own
   `run_tests`, when the profile has `tests`.
-- factory counts the subagents each implementation call starts (top-level
-  `Agent` tool calls). The count is in the round as
+- factory counts the subagents each implementation call starts. Only
+  subagents that actually started count; an `Agent` call that was denied
+  is not counted. The count is in the round as
   `implementation.subagents` (and `staticRetry.implementation.subagents`),
   present only when above 0, and the run's total is `subagents` in
   `pipeline_status`.
 - The review agent has none of this: no `Agent`, no `Skill`, no caller
   prompt and no caller skills.
 
-Whether subagents keep the sandbox, `acceptEdits` and `run_tests`, and
-whether their cost is in the call's cost, is not yet verified with a live
-run.
+Whether subagents keep the sandbox and `acceptEdits`, and whether their
+cost is in the call's cost, is not yet verified with a live run.
 
 ## Setup
 
@@ -283,6 +286,10 @@ reason as a tool error.
 
 - The tool is always loaded into the agent's prompt, never deferred
   behind tool search.
+- Only the implementation agent has the tool; `factory-worker` subagents
+  do not (see [Subagents](#subagents)). The agent does not run tests while
+  a subagent is running, because the restore below would undo the
+  subagent's edits.
 - One test run at a time per factory run; a call made while another is
   running is refused with `A test run is already in progress` and does not
   count toward the limit.
