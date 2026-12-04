@@ -1,0 +1,53 @@
+---
+name: factory-runs
+description: List factory runs, show one run's status and result, or cancel or resume a run. Use when the user runs /factory-runs, or asks how a factory run is going, what it found, or to stop or continue one.
+---
+
+# factory-runs
+
+The factory tools are `mcp__factory__list_runs`, `mcp__factory__pipeline_status`, `mcp__factory__pipeline_result`, `mcp__factory__cancel_pipeline` and `mcp__factory__resume_pipeline`. If they are not available, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
+
+Show every tool error as it comes, in its own words. Do not retry on your own.
+
+## No argument: list
+
+Call `mcp__factory__list_runs` with `{}` (20 runs, newest first). Show a short table: run ID, task (`taskId` and `title`), status, step, outcome. Leave a cell empty when the field is missing.
+
+## `<runId>`: show one run
+
+1. Call `mcp__factory__pipeline_status` with `{"runId"}`.
+2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId"}`.
+
+Report:
+
+- the status, and the step and round while it is `running`;
+- the outcome (`approved`, `blocked`, `max_rounds`, `budget_exceeded`, `error`), with `error` when there is one;
+- the number of rounds and the cost (`totalCostUsd`, or `spentUsd` before the run finished);
+- open findings, blocking first, each with its file and a one-line summary;
+- the nits count;
+- on `approved`: the branch and the commit;
+- the worktree path, from the result;
+- for each agent session (`rounds[].implementation.sessionId`, `rounds[].staticRetry.implementation.sessionId`, `rounds[].review.sessionId`): `claude --resume <sessionId>`, run from the worktree.
+
+When the status is `stopped` or `cancelled`, say so with the error if there is one, and that `/factory-runs resume <runId>` continues the run. When it is `failed_to_start`, show `logTail`; it cannot be resumed.
+
+## `cancel <runId>`
+
+Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__cancel_pipeline` with `{"runId"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
+
+## `resume <runId>`
+
+Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId"}`. It returns `{runId, waitCommand}`.
+
+Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_background: true`. Never build the command yourself and never change it. Hand the prompt back to the user and do not poll.
+
+When the background task ends, report the run as under "show one run" above. Always call `mcp__factory__pipeline_status` first, also when the wait command exited non-zero: the run may still be going. If it is still `running`, say so, and run the same `waitCommand` in the background again.
+
+## Cleanup
+
+factory never removes a run's worktree or branch, and neither does this skill. When the user asks how to clean up, show these commands with the values you know filled in (the worktree path and branch from the run's result; the branch is also `factory/<taskId>` from `list_runs`) and the rest left as placeholders, and do not run them:
+
+```sh
+git -C <repo> worktree remove --force <worktreePath>
+git -C <repo> branch -D <branch>
+```
