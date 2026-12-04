@@ -152,6 +152,13 @@ export const PipelineRequestSchema = z
       })
       .strict()
       .optional(),
+    implementation: z
+      .object({
+        systemPromptFile: z.string().optional(),
+        skillsDir: z.string().optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type PipelineRequest = z.infer<typeof PipelineRequestSchema>;
@@ -275,6 +282,7 @@ export interface AgentCall<Req, Res> {
   response: Res;
   sessionId: string;
   costUsd: number;
+  subagents?: number;
 }
 
 export function agentCallSchema<Req extends z.ZodType, Res extends z.ZodType>(
@@ -287,6 +295,7 @@ export function agentCallSchema<Req extends z.ZodType, Res extends z.ZodType>(
       response,
       sessionId: z.string(),
       costUsd: z.number(),
+      subagents: z.number().int().nonnegative().optional(),
     })
     .strict();
 }

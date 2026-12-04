@@ -10,6 +10,7 @@ import {
   PipelineResponseSchema,
   RepoProfileSchema,
   ReviewAgentOutputSchema,
+  RoundSchema,
   TaskSchema,
   TestSpecSchema,
 } from '../src/contracts.js';
@@ -230,4 +231,60 @@ void test('implementation response draft-07 JSON schema builds', () => {
   }) as {properties: Record<string, unknown>; required: string[]};
   assert.ok('testSuites' in schema.properties);
   assert.equal(schema.required.includes('testSuites'), false);
+});
+
+void test('pipeline request accepts caller implementation files', () => {
+  const result = PipelineRequestSchema.safeParse({
+    ...validRequest,
+    implementation: {systemPromptFile: '/a', skillsDir: '/b'},
+  });
+  assert.equal(result.success, true);
+  assert.equal(PipelineRequestSchema.safeParse(validRequest).success, true);
+});
+
+void test('pipeline request implementation refuses unknown keys', () => {
+  const result = PipelineRequestSchema.safeParse({
+    ...validRequest,
+    implementation: {other: 1},
+  });
+  assert.equal(result.success, false);
+});
+
+const validChangeSet = {files: [], diff: '', outOfScope: []};
+
+function roundWith(extra: Record<string, unknown>) {
+  return {
+    round: 1,
+    implementation: {
+      request: {
+        task: validRequest.task,
+        round: 1,
+        findingsToAddress: [],
+        failedChecks: [],
+      },
+      response: validImplementationResponse,
+      sessionId: 's1',
+      costUsd: 0,
+      ...extra,
+    },
+    staticCheck: {
+      request: {
+        worktreePath: '/tmp/w',
+        baseRef: 'main',
+        round: 1,
+        checks: [],
+        scope: {include: ['src/**']},
+      },
+      response: {passed: true, changes: validChangeSet, outcomes: []},
+    },
+  };
+}
+
+void test('round implementation call accepts an optional subagents count', () => {
+  assert.equal(RoundSchema.safeParse(roundWith({subagents: 2})).success, true);
+  assert.equal(RoundSchema.safeParse(roundWith({})).success, true);
+  assert.equal(
+    RoundSchema.safeParse(roundWith({subagents: -1})).success,
+    false,
+  );
 });
