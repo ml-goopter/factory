@@ -1021,3 +1021,16 @@ void test('get_repo_profile accepts a linked worktree outside the factory work d
     },
   );
 });
+
+void test('start_pipeline refuses a missing skills folder and creates no run folder', async () => {
+  const home = await makeHome();
+  const {client, calls} = await connect(home);
+  const missing = path.join(home, 'no-skills');
+  const result = await call(client, 'start_pipeline', {
+    request: {...sampleRequest(), implementation: {skillsDir: missing}},
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `implementation.skillsDir not found: ${missing}`);
+  assert.deepEqual(await readdir(path.join(home, 'runs')), []);
+  assert.equal(calls.length, 0);
+});

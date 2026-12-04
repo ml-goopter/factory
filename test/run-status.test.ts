@@ -504,3 +504,48 @@ void test('lastTests is absent when no check step ran tests', async () => {
   assert.equal(status.lastTests, undefined);
   assert.ok(!('lastTests' in status));
 });
+
+void test('subagents sums implementation and static retry counts', async () => {
+  const runsDir = await tempRunsDir();
+  const first = sampleRound(1, [outcome('lint', 1, 10)]);
+  first.implementation = {...first.implementation, subagents: 2};
+  first.staticRetry = {
+    implementation: {...first.implementation, subagents: 1},
+    staticCheck: checkStep(1, [outcome('lint', 0, 10)]),
+  };
+  const second = sampleRound(2, [outcome('lint', 0, 10)]);
+  await put(runsDir, ID_A, 'state.json', {
+    ...sampleState(ID_A, 'review'),
+    rounds: [first, second],
+  });
+  assert.equal((await readRunStatus(runsDir, ID_A)).subagents, 3);
+  await put(runsDir, ID_B, 'state.json', {
+    ...sampleState(ID_B, 'done'),
+    rounds: [first, second],
+  });
+  await put(runsDir, ID_B, 'response.json', {
+    ...sampleResponse(ID_B, 'approved'),
+    rounds: [second],
+  });
+  const finished = await readRunStatus(runsDir, ID_B);
+  assert.ok(!('subagents' in finished));
+  await put(runsDir, ID_C, 'state.json', {
+    ...sampleState(ID_C, 'done'),
+    rounds: [second],
+  });
+  await put(runsDir, ID_C, 'response.json', {
+    ...sampleResponse(ID_C, 'approved'),
+    rounds: [first, second],
+  });
+  assert.equal((await readRunStatus(runsDir, ID_C)).subagents, 3);
+});
+
+void test('a run without subagents has no subagents key', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'state.json', {
+    ...sampleState(ID_A, 'review'),
+    rounds: [sampleRound(1, [outcome('lint', 0, 10)])],
+  });
+  const status = await readRunStatus(runsDir, ID_A);
+  assert.ok(!('subagents' in status));
+});

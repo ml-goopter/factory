@@ -1381,3 +1381,76 @@ void test('a run resumed at static_check keeps its pending agent test runs', asy
   const saved = await loadState(path.join(home, 'runs'), first.runId);
   assert.equal(saved.pendingTestRuns, undefined);
 });
+
+async function callerFixtures(
+  skillName = 'greet',
+): Promise<{systemPromptFile: string; skillsDir: string; text: string}> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-caller-'));
+  cleanup.push(dir);
+  const text = 'Use the house greeting style.';
+  const systemPromptFile = path.join(dir, 'system-prompt.md');
+  await writeFile(systemPromptFile, text);
+  const skillsDir = path.join(dir, 'skills');
+  await mkdir(path.join(skillsDir, 'greet'), {recursive: true});
+  await writeFile(
+    path.join(skillsDir, 'greet', 'SKILL.md'),
+    `---\nname: ${skillName}\ndescription: Greets\n---\nSay hello.\n`,
+  );
+  return {systemPromptFile, skillsDir, text};
+}
+
+void test('a run with caller files copies them and passes the copies to the implementation agent', async () => {
+  const {repo, home} = await setup();
+  const {systemPromptFile, skillsDir, text} = await callerFixtures();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(
+    {...request(repo), implementation: {systemPromptFile, skillsDir}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'approved');
+  const caller = path.join(home, 'runs', response.runId, 'caller');
+  assert.equal(
+    await readFile(path.join(caller, 'system-prompt.md'), 'utf8'),
+    text,
+  );
+  const options = fake.calls[0].options!;
+  const prompt = options.systemPrompt;
+  assert.ok(typeof prompt === 'object' && !Array.isArray(prompt));
+  assert.ok(prompt.type === 'preset' && prompt.append!.endsWith(text));
+  assert.deepEqual(options.skills, ['caller:greet']);
+  const plugin = options.plugins![0].path;
+  assert.ok(
+    plugin.startsWith(path.join(caller, 'plugin')),
+    `${plugin} is not under the run copy`,
+  );
+});
+
+void test('a skills folder with a mismatched name ends the run at setup', async () => {
+  const {repo, home} = await setup();
+  const {skillsDir} = await callerFixtures('other');
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), implementation: {skillsDir}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    'implementation.skillsDir: greet/SKILL.md frontmatter name is other, expected greet',
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await git(repo, ['branch', '--list', 'factory/greet']), '');
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+  assert.equal(
+    await exists(path.join(home, 'runs', response.runId, 'state.json')),
+    false,
+  );
+  assert.equal(
+    await exists(path.join(home, 'runs', response.runId, 'caller')),
+    false,
+  );
+});

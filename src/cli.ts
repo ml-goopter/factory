@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {query} from '@anthropic-ai/claude-agent-sdk';
 
 import type {QueryFn} from './agent.js';
+import {validateCallerFiles} from './caller-files.js';
 import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {PipelineRequest, PipelineResponse} from './contracts.js';
@@ -130,6 +131,7 @@ async function startRun(
   if (!isRunId(runId)) {
     throw new Error(`Invalid run ID ${runId}`);
   }
+  await validateCallerFiles(request);
   await refuseExisting(runsDir, runId);
   await acquireRunLock(runsDir, runId);
   let removeHandlers = () => {};

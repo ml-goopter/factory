@@ -1,4 +1,5 @@
 import type {QueryFn} from './agent.js';
+import type {CallerFiles} from './caller-files.js';
 import {DEFAULT_MODELS} from './contracts.js';
 import type {
   AgentCall,
@@ -30,6 +31,7 @@ export interface StepContext {
   runsDir: string;
   checks: StaticCheck[];
   tests?: TestSpec;
+  caller?: CallerFiles;
   pending?: AgentCall<ImplementationRequest, ImplementationResponse>;
 }
 
@@ -234,6 +236,7 @@ export async function implementationStep(
     maxBudgetUsd: remainingBudget(state),
     queryFn: ctx.queryFn,
     tests: ctx.tests && agentTests(ctx, ctx.tests),
+    caller: ctx.caller,
   });
   state.spentUsd += call.costUsd;
   state.implementationSessionId = call.sessionId;

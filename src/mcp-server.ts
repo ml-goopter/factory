@@ -15,6 +15,7 @@ import {
   readLiveProcess,
   signalGroup,
 } from './cancel-escalation.js';
+import {validateCallerFiles} from './caller-files.js';
 import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
 import {
   profilePath,
@@ -154,6 +155,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
       if (!path.isAbsolute(valid.repo.path)) {
         throw new Error('repo.path must be absolute');
       }
+      await validateCallerFiles(valid);
       const runId = await oneAtATime(async () => {
         await requireCapacity();
         const id = newRunId(now());

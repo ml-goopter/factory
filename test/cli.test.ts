@@ -830,3 +830,24 @@ void test('wait escalates a cancelled run that ignores SIGTERM', async () => {
     killGroup(pid);
   }
 });
+
+void test('run refuses a missing caller prompt file before creating the run', async () => {
+  const home = await makeHome();
+  const requestFile = await writeRequest(home, '/tmp/repo');
+  const missing = path.join(home, 'nope.md');
+  const request = JSON.parse(await readFile(requestFile, 'utf8'));
+  request.implementation = {systemPromptFile: missing};
+  await writeFile(requestFile, JSON.stringify(request));
+  const {out, stdout} = capture();
+  const code = await main(['run', requestFile, '--run-id', RUN_ID], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(
+    out.join(''),
+    `Error: implementation.systemPromptFile not found: ${missing}\n`,
+  );
+  assert.equal(await exists(path.join(home, 'runs')), false);
+});

@@ -1,7 +1,9 @@
+import {mkdir} from 'node:fs/promises';
 import path from 'node:path';
 
 import {AgentRunError} from './agent.js';
 import type {QueryFn} from './agent.js';
+import {copyCallerFiles, loadCallerFiles} from './caller-files.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {
   PipelineRequest,
@@ -32,6 +34,7 @@ import {
   loadResponse,
   loadState,
   newRunId,
+  runDir,
   saveResponse,
   saveState,
 } from './run-store.js';
@@ -67,12 +70,16 @@ function resolveTests(task: Task, profile: RepoProfile): TestSpec | undefined {
 async function prepare(
   state: RunState,
   factoryHome: string,
+  runsDir: string,
 ): Promise<string | undefined> {
   const {task, repo} = state.request;
   try {
     const root = await requireUsableRepoRoot(repo.path, factoryHome);
     const profile = await loadRepoProfile(root);
     resolveTests(task, profile);
+    const runPath = runDir(runsDir, state.runId);
+    await mkdir(runPath, {recursive: true});
+    await copyCallerFiles(state.request, runPath);
     state.baseCommit = await resolveCommit(root, repo.baseRef);
     const branch = branchName(task);
     if (await branchExists(root, branch)) {
@@ -111,7 +118,7 @@ export async function runPipeline(
     spentUsd: 0,
     ledger: emptyLedger(),
   };
-  const problem = await prepare(state, deps.factoryHome);
+  const problem = await prepare(state, deps.factoryHome, runsDir(deps));
   if (problem !== undefined) {
     state.error = problem;
     const response = buildResponse(state, {outcome: 'error'});
@@ -188,6 +195,10 @@ export async function continueRun(
     const profile = await loadRepoProfile(root);
     ctx.checks = resolveChecks(task, profile);
     ctx.tests = resolveTests(task, profile);
+    ctx.caller = await loadCallerFiles(
+      state.request,
+      runDir(ctx.runsDir, state.runId),
+    );
     await restoreTestSnapshot(ctx);
     while (!ending) {
       ending = await advance(ctx);

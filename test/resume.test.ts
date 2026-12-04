@@ -499,3 +499,103 @@ void test('resume restores the worktree to a test snapshot left by an interrupti
   const saved = await loadState(path.join(home, 'runs'), failed.runId);
   assert.equal(saved.testSnapshot, undefined);
 });
+
+async function callerRequest(): Promise<{
+  dir: string;
+  text: string;
+  value: PipelineRequest['implementation'];
+}> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-caller-'));
+  cleanup.push(dir);
+  const text = 'Use the house greeting style.';
+  const systemPromptFile = path.join(dir, 'system-prompt.md');
+  await writeFile(systemPromptFile, text);
+  const skillsDir = path.join(dir, 'skills');
+  await mkdir(path.join(skillsDir, 'greet'), {recursive: true});
+  await writeFile(
+    path.join(skillsDir, 'greet', 'SKILL.md'),
+    '---\nname: greet\ndescription: Greets\n---\nSay hello.\n',
+  );
+  return {dir, text, value: {systemPromptFile, skillsDir}};
+}
+
+function appendOf(call: QueryCall): string {
+  const prompt = call.options?.systemPrompt;
+  assert.ok(typeof prompt === 'object' && !Array.isArray(prompt));
+  assert.ok(prompt.type === 'preset');
+  return prompt.append ?? '';
+}
+
+async function failInRoundOne(home: string, req: PipelineRequest) {
+  const crashing = fakeQuery(() => {
+    throw new Error('network down');
+  });
+  const failed = await runPipeline(req, {queryFn: crashing, factoryHome: home});
+  assert.equal(failed.outcome, 'error');
+  assert.equal(crashing.calls.length, 1);
+  return failed;
+}
+
+void test('resume uses the run copies after the caller files are deleted', async () => {
+  const {repo, home} = await setup();
+  const caller = await callerRequest();
+  const failed = await failInRoundOne(home, {
+    ...request(repo),
+    implementation: caller.value,
+  });
+  await rm(caller.dir, {recursive: true, force: true});
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const first = working.calls[0];
+  assert.ok(!isReview(first));
+  assert.ok(appendOf(first).endsWith(caller.text));
+  assert.deepEqual(first.options?.skills, ['caller:greet']);
+  assert.ok(
+    first.options!.plugins![0].path.startsWith(
+      path.join(home, 'runs', failed.runId, 'caller', 'plugin'),
+    ),
+  );
+});
+
+void test('resume ends as error when a run copy is missing', async () => {
+  const {repo, home} = await setup();
+  const caller = await callerRequest();
+  const failed = await failInRoundOne(home, {
+    ...request(repo),
+    implementation: caller.value,
+  });
+  const copy = path.join(
+    home,
+    'runs',
+    failed.runId,
+    'caller',
+    'system-prompt.md',
+  );
+  await rm(copy);
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, `Run copy missing: ${copy}`);
+  assert.equal(working.calls.length, 0);
+});
+
+void test('resuming a run without caller files passes no plugins', async () => {
+  const {repo, home} = await setup();
+  const failed = await failInRoundOne(home, request(repo));
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.ok(!isReview(working.calls[0]));
+  assert.equal(working.calls[0].options?.plugins, undefined);
+  assert.equal(working.calls[0].options?.skills, undefined);
+});

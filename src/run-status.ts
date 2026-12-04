@@ -33,6 +33,7 @@ export interface RunStatus {
   resumable: boolean;
   logTail?: string;
   lastTests?: {round: number; passed: boolean; durationMs: number};
+  subagents?: number;
 }
 
 export interface RunSummary {
@@ -118,9 +119,22 @@ function lastTests(rounds: Round[]): RunStatus['lastTests'] {
   return undefined;
 }
 
-function withLastTests(status: RunStatus, rounds: Round[]): RunStatus {
+function subagents(rounds: Round[]): number {
+  let total = 0;
+  for (const round of rounds) {
+    total += round.implementation.subagents ?? 0;
+    total += round.staticRetry?.implementation.subagents ?? 0;
+  }
+  return total;
+}
+
+function withRounds(status: RunStatus, rounds: Round[]): RunStatus {
+  const result = {...status};
   const tests = lastTests(rounds);
-  return tests ? {...status, lastTests: tests} : status;
+  if (tests) result.lastTests = tests;
+  const count = subagents(rounds);
+  if (count > 0) result.subagents = count;
+  return result;
 }
 
 function fromState(
@@ -129,7 +143,7 @@ function fromState(
   state: RunState | undefined,
   resumable: boolean,
 ): RunStatus {
-  return withLastTests(
+  return withRounds(
     {
       runId,
       status,
@@ -170,7 +184,7 @@ export async function readRunStatus(
   const response = await optionalResponse(runsDir, runId);
   const state = await optionalState(runsDir, runId);
   if (response) {
-    return withLastTests(
+    return withRounds(
       {
         runId,
         status: 'finished',
