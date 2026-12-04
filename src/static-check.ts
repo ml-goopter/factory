@@ -22,7 +22,7 @@ import {
 const DEFAULT_TIMEOUT_MS = 300000;
 const TAIL_LINES = 200;
 
-function tail(output: string): string {
+export function tail(output: string): string {
   const lines = output.split('\n');
   const trailing = lines.at(-1) === '' ? 1 : 0;
   const keep = TAIL_LINES + trailing;
@@ -168,6 +168,17 @@ async function restoreWorktree(
   return paths;
 }
 
+export async function keepWorktree<T>(
+  worktreePath: string,
+  run: () => Promise<T>,
+): Promise<{result: T; changed: string[]}> {
+  await git(worktreePath, ['add', '-A']);
+  const tree = (await git(worktreePath, ['write-tree'])).trim();
+  const result = await run();
+  const changed = await restoreWorktree(worktreePath, tree);
+  return {result, changed};
+}
+
 async function runTestGate(
   req: StaticCheckRequest,
   tests: TestGate,
@@ -188,21 +199,20 @@ async function runTestGate(
       durationMs: 0,
     };
   }
-  await git(req.worktreePath, ['add', '-A']);
-  const tree = (await git(req.worktreePath, ['write-tree'])).trim();
-  const outcome = await runCommand(
-    'tests',
-    fillTestCommand(tests.spec, suites),
-    req.worktreePath,
-    {
-      ...baseEnv(),
-      ...tests.spec.env,
-      ...testVars({...req, runId: tests.runId}, listFile),
-    },
-    tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+  const {result: outcome, changed} = await keepWorktree(req.worktreePath, () =>
+    runCommand(
+      'tests',
+      fillTestCommand(tests.spec, suites),
+      req.worktreePath,
+      {
+        ...baseEnv(),
+        ...tests.spec.env,
+        ...testVars({...req, runId: tests.runId}, listFile),
+      },
+      tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+    ),
   );
   outcome.outputTail = withNotes(notes, outcome.outputTail);
-  const changed = await restoreWorktree(req.worktreePath, tree);
   if (changed.length > 0) {
     const separator =
       outcome.outputTail === '' || outcome.outputTail.endsWith('\n')

@@ -2,6 +2,7 @@ import type {QueryFn} from './agent.js';
 import {DEFAULT_MODELS} from './contracts.js';
 import type {
   AgentCall,
+  AgentTestRun,
   ImplementationRequest,
   ImplementationResponse,
   PipelineOutcome,
@@ -21,7 +22,7 @@ import {collectChangeSet, commitAll, git} from './git.js';
 import {runImplementation} from './implementation.js';
 import {runReview} from './review.js';
 import {saveState} from './run-store.js';
-import {runStaticCheck} from './static-check.js';
+import {runStaticCheck, testEnv} from './static-check.js';
 
 export interface StepContext {
   state: RunState;
@@ -163,6 +164,24 @@ async function commitApproved(state: RunState, round: Round): Promise<string> {
   return commitAll(worktreePath, message);
 }
 
+function agentTests(ctx: StepContext, spec: TestSpec) {
+  const {state} = ctx;
+  return {
+    spec,
+    baseRef: state.baseCommit,
+    env: testEnv({
+      worktreePath: state.worktreePath,
+      baseRef: state.baseCommit,
+      round: state.round,
+      runId: state.runId,
+    }),
+    record: async (run: AgentTestRun) => {
+      state.pendingTestRuns = [...(state.pendingTestRuns ?? []), run];
+      await saveState(ctx.runsDir, state);
+    },
+  };
+}
+
 export async function implementationStep(
   ctx: StepContext,
 ): Promise<Ending | undefined> {
@@ -175,6 +194,7 @@ export async function implementationStep(
       state.request.models?.implementation ?? DEFAULT_MODELS.implementation,
     maxBudgetUsd: remainingBudget(state),
     queryFn: ctx.queryFn,
+    tests: ctx.tests && agentTests(ctx, ctx.tests),
   });
   state.spentUsd += call.costUsd;
   state.implementationSessionId = call.sessionId;
@@ -210,13 +230,17 @@ export async function staticCheckStep(
   ctx.pending = undefined;
   const current = currentRound(state);
   const staticCheck = {request, response};
+  const agentTestRuns = state.pendingTestRuns;
+  delete state.pendingTestRuns;
+  const runs = agentTestRuns && agentTestRuns.length > 0 ? {agentTestRuns} : {};
   if (current) {
-    current.staticRetry = {implementation: pending, staticCheck};
+    current.staticRetry = {implementation: pending, staticCheck, ...runs};
   } else {
     state.rounds.push({
       round: state.round,
       implementation: pending,
       staticCheck,
+      ...runs,
     });
   }
   if (pending.response.status === 'blocked') {

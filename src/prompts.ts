@@ -1,4 +1,8 @@
-import type {ImplementationRequest, ReviewRequest} from './contracts.js';
+import type {
+  ImplementationRequest,
+  ReviewRequest,
+  TestSpec,
+} from './contracts.js';
 
 export const IMPLEMENTATION_SYSTEM_PROMPT =
   'You implement one task in this git worktree. Stay inside the task scope ' +
@@ -10,6 +14,17 @@ export const IMPLEMENTATION_SYSTEM_PROMPT =
   'answer every one in responses as fixed or disputed, with a note that ' +
   'says what you changed or why you disagree. If you cannot proceed, ' +
   'report status blocked and explain why in blockers.';
+
+export function implementationTestsPrompt(spec: TestSpec): string {
+  return (
+    "The run_tests tool runs the repo's tests outside the sandbox for the " +
+    'suites you name; each suite must fully match the regular expression ' +
+    `\`${spec.suitePattern}\`. Use it to see a new test fail before you ` +
+    'write the code and pass after. Its results are for your own use; ' +
+    'factory runs the test gate itself after you finish. List every suite ' +
+    'you add in testSuites with its test file.'
+  );
+}
 
 function fencedJson(value: unknown): string {
   return '```json\n' + JSON.stringify(value, null, 2) + '\n```';

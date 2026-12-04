@@ -14,9 +14,15 @@ import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
-import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
+import type {
+  McpSdkServerConfigWithInstance,
+  SDKResultMessage,
+} from '@anthropic-ai/claude-agent-sdk';
+import {Client} from '@modelcontextprotocol/sdk/client/index.js';
+import {InMemoryTransport} from '@modelcontextprotocol/sdk/inMemory.js';
 
 import type {
+  AgentTestRun,
   Finding,
   ImplementationResponse,
   PipelineRequest,
@@ -1095,4 +1101,118 @@ void test('a file written by the test command never reaches an approved commit',
     }
   }
   assert.equal(fake.calls.filter(isReview).length, 0);
+});
+
+async function callRunTests(call: QueryCall, suites: string[]) {
+  const server = call.options?.mcpServers?.factory_tests as
+    McpSdkServerConfigWithInstance | undefined;
+  assert.ok(server);
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const client = new Client({name: 'test', version: '1.0.0'});
+  await server.instance.connect(serverTransport);
+  await client.connect(clientTransport);
+  try {
+    return await client.callTool({name: 'run_tests', arguments: {suites}});
+  } finally {
+    await client.close();
+  }
+}
+
+void test('agent test runs are saved as pending and moved into the round', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  let pendingOnDisk: AgentTestRun[] | undefined;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    const result = await callRunTests(call, ['greet_suite']);
+    assert.notEqual(result.isError, true);
+    const runId = path.basename(call.options!.cwd!);
+    pendingOnDisk = (await loadState(path.join(home, 'runs'), runId))
+      .pendingTestRuns;
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(pendingOnDisk?.length, 1);
+  assert.deepEqual(pendingOnDisk[0].suites, ['greet_suite']);
+  assert.deepEqual(pendingOnDisk[0].changedFiles, ['hello.txt']);
+  assert.equal(pendingOnDisk[0].exitCode, 0);
+  assert.match(pendingOnDisk[0].outputTail, /^ran greet_suite$/m);
+  assert.deepEqual(response.rounds[0].agentTestRuns, pendingOnDisk);
+  const state = await loadState(path.join(home, 'runs'), response.runId);
+  assert.equal(state.pendingTestRuns, undefined);
+});
+
+void test('agent test runs of a static retry go into staticRetry', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  let impls = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    impls += 1;
+    await writeGreeting(call, impls === 1 ? 'bye\n' : 'hello\n');
+    if (impls === 2) await callRunTests(call, ['greet_suite']);
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds[0];
+  assert.equal(round.agentTestRuns, undefined);
+  assert.equal(round.staticRetry?.agentTestRuns?.length, 1);
+  assert.equal(round.staticRetry?.agentTestRuns?.[0].exitCode, 0);
+});
+
+void test('without a tests profile the agent gets no run_tests server', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    assert.equal(call.options?.mcpServers, undefined);
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds[0].agentTestRuns, undefined);
+});
+
+void test('a run resumed at static_check keeps its pending agent test runs', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const first = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'approved');
+  const pending: AgentTestRun = {
+    suites: ['greet_suite'],
+    exitCode: 1,
+    durationMs: 5,
+    changedFiles: [],
+    outputTail: 'failed before\n',
+    at: '2026-12-04T00:00:00.000Z',
+  };
+  const state = await loadState(path.join(home, 'runs'), first.runId);
+  state.step = 'static_check';
+  state.pendingTestRuns = [pending];
+  const response = await continueRun(state, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.deepEqual(response.rounds[0].staticRetry?.agentTestRuns, [pending]);
+  const saved = await loadState(path.join(home, 'runs'), first.runId);
+  assert.equal(saved.pendingTestRuns, undefined);
 });

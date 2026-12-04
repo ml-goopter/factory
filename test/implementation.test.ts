@@ -4,12 +4,15 @@ import {test} from 'node:test';
 import type {
   ImplementationRequest,
   ImplementationResponse,
+  TestSpec,
 } from '../src/contracts.js';
 import {runImplementation} from '../src/implementation.js';
 import {
   IMPLEMENTATION_SYSTEM_PROMPT,
+  implementationTestsPrompt,
   renderImplementationPrompt,
 } from '../src/prompts.js';
+import {RUN_TESTS_TOOL} from '../src/test-tool.js';
 import {fakeQuery} from './helpers/fake-query.js';
 
 const TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
@@ -175,4 +178,64 @@ void test('the implementation system prompt says .factory.json must not be chang
       'Never create, change or delete .factory.json at the repository root.',
     ),
   );
+});
+
+const testSpec: TestSpec = {
+  command: 'npm test -- {suites}',
+  suitePattern: 'test/[a-z-]+\\.test\\.ts',
+};
+
+function testsContext(): NonNullable<
+  Parameters<typeof runImplementation>[1]['tests']
+> {
+  return {
+    spec: testSpec,
+    baseRef: 'HEAD',
+    env: {},
+    record: async () => {},
+  };
+}
+
+void test('with tests the agent gets the run_tests server and permission', async () => {
+  const queryFn = fakeQuery(() => ({structured_output: response}));
+  await runImplementation(request(), {
+    worktreePath: '/w',
+    model,
+    queryFn,
+    tests: testsContext(),
+  });
+  const options = queryFn.calls[0].options ?? {};
+  assert.equal(RUN_TESTS_TOOL, 'mcp__factory_tests__run_tests');
+  assert.deepEqual(Object.keys(options.mcpServers ?? {}), ['factory_tests']);
+  assert.equal(options.mcpServers?.factory_tests.type, 'sdk');
+  assert.deepEqual(options.allowedTools, [...ALLOWED, RUN_TESTS_TOOL]);
+  assert.deepEqual(options.tools, TOOLS);
+  const prompt = options.systemPrompt;
+  assert.ok(typeof prompt === 'object' && !Array.isArray(prompt));
+  assert.ok(prompt.type === 'preset');
+  assert.ok(prompt.append?.startsWith(IMPLEMENTATION_SYSTEM_PROMPT));
+  assert.ok(prompt.append?.includes('run_tests'));
+  assert.ok(prompt.append?.includes(testSpec.suitePattern));
+  assert.ok(prompt.append?.includes('testSuites'));
+});
+
+void test('without tests there is no run_tests server, permission or prompt', async () => {
+  const queryFn = fakeQuery(() => ({structured_output: response}));
+  await runImplementation(request(), {worktreePath: '/w', model, queryFn});
+  const options = queryFn.calls[0].options ?? {};
+  assert.ok(!('mcpServers' in options));
+  assert.ok(!options.allowedTools?.includes(RUN_TESTS_TOOL));
+  assert.ok(!IMPLEMENTATION_SYSTEM_PROMPT.includes('run_tests'));
+});
+
+void test('the tests prompt explains the run_tests tool', () => {
+  const text = implementationTestsPrompt(testSpec);
+  for (const phrase of [
+    'run_tests',
+    'outside the sandbox',
+    testSpec.suitePattern,
+    'testSuites',
+  ]) {
+    assert.ok(text.includes(phrase), phrase);
+  }
 });
