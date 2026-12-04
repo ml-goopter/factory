@@ -374,22 +374,32 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   is added after factory's own rules, never instead of them, for the
   implementation agent and for every `factory-worker`.
 - The skills folder holds one folder per skill, `<name>/SKILL.md`. Each
-  `<name>` is lowercase letters, digits and hyphens, at most 64 characters,
-  and the SKILL.md frontmatter `name` must equal it. Hidden entries (names
-  starting with `.`) and top-level files are ignored; every other subfolder
-  must be a valid skill. A plugin root (a folder that holds `skills/`) is
-  refused with `implementation.skillsDir: skills has no SKILL.md`; pass
-  its `skills/` folder.
+  `<name>` is lowercase letters, digits and hyphens, not starting with a
+  hyphen, at most 64 characters, and the SKILL.md frontmatter `name` must
+  equal it. A leading byte order mark in SKILL.md is ignored, and an empty
+  `name:` counts as missing. Hidden entries (names starting with `.`) and
+  files directly in the skills folder are ignored; every other subfolder
+  must be a valid skill. Each skill folder is copied whole, hidden files
+  included, and the agent can read every copied file. A plugin root (a
+  folder that holds `skills/`) is usually refused with
+  `implementation.skillsDir: skills has no SKILL.md` (or
+  `<first folder> has no SKILL.md`); pass its `skills/` folder.
+- A symlink inside a skill folder is followed only when its real path
+  stays inside that skill's folder; one that leads outside is refused. The
+  skill folders together may hold at most 10485760 bytes (10 MB).
 - The skills load as a plugin named `caller`, so each is named
   `caller:<name>`. Only those skills are enabled, and the agent gets the
   `Skill` tool only when the run has them.
 - `start_pipeline` and `factory run` check both paths before they make a
-  run folder, and setup checks them again. Setup then copies them into
-  `runs/<runId>/caller/` before the worktree is made. Every implementation
-  call, resumed ones included, reads only those copies, so editing or
-  deleting the originals after the run started changes nothing. A resume
-  whose copy is missing ends the run with `error`
-  `Run copy missing: <path>`.
+  run folder, and setup checks them again. Setup checks everything before
+  it writes anything, then copies them into `runs/<runId>/caller/` before
+  the worktree is made. The copy is atomic: it is written to a temporary
+  folder and renamed into place, so a failed copy leaves no `caller/`
+  folder. Every implementation call, resumed ones included, reads only
+  those copies, so editing or deleting the originals after the run started
+  changes nothing. A resume ends the run with `error`
+  `Run copy missing: <path>` when the prompt copy is missing, or when
+  `skills/<name>/SKILL.md` is missing for any skill the run lists.
 
 The checks refuse a request with one of these errors (`<p>` is the path as
 given, `<name>` the skill folder):
@@ -407,7 +417,11 @@ given, `<name>` the skill folder):
 - `implementation.skillsDir: <name> is not a valid skill name (lowercase letters, digits and hyphens, at most 64 characters)`
 - `implementation.skillsDir: <name> has no SKILL.md`
 - `implementation.skillsDir: <name>/SKILL.md frontmatter name is <found>, expected <name>`
-  (`<found>` is `missing` when the frontmatter has no `name`)
+  (`<found>` is `missing` when the frontmatter has no `name` or an empty one)
+- `implementation.skillsDir: <name> links outside its folder: <entry>`
+- `implementation.skillsDir is larger than 10485760 bytes`
+- `implementation.skillsDir: <name> could not be copied: <code>` (setup
+  only, when the copy itself fails)
 
 ## Commands
 

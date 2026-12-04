@@ -38,7 +38,8 @@ Read enough of the repo to fill the task (fill `tests.suites` after step 4, when
 - Leave `models` out, so factory's defaults apply.
 - `implementation`: only when step 1 took a system-prompt file or a skills folder. `{"systemPromptFile": "<absolute path>", "skillsDir": "<absolute path>"}`, each key only when given. Resolve each path to an absolute path. Check that:
   - the prompt file exists, is a file, is not empty and is at most 64 KB (65536 bytes);
-  - the skills folder holds one `<name>/SKILL.md` folder per skill, each `<name>` made of lowercase letters, digits and hyphens (at most 64 characters), and each SKILL.md's frontmatter `name` equals its folder name. Hidden entries and top-level files are ignored. A folder that holds `skills/` is a plugin root; point at its `skills/` folder instead.
+  - the skills folder holds one `<name>/SKILL.md` folder per skill, each `<name>` made of lowercase letters, digits and hyphens, not starting with a hyphen, at most 64 characters, and each SKILL.md's frontmatter `name` equals its folder name. Hidden entries and files directly in the skills folder are ignored; each skill folder is copied whole, hidden files included. A folder that holds `skills/` is a plugin root; point at its `skills/` folder instead;
+  - no symlink inside a skill folder points outside that skill's folder, and the skill folders together are at most 10 MB (10485760 bytes).
 
   If a check fails, tell the user and ask what to do. factory checks both again when the run starts and refuses it with the reason.
 
@@ -95,8 +96,8 @@ Show one block with:
 - when the task has `tests.suites`: the suites, the test command with them filled in (each suite written as `item`, joined with `join`, in place of `{suites}`), and the line "The agent may add suites for test files it writes.";
 - whenever the profile has `tests` (existing or drafted) and its command does not run the tests inside a container (judge from the command; when unsure, treat it as host-run): the line "The agent will be able to run code it writes outside the sandbox through run_tests.";
 - when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit;
-- when the request has `implementation`: the prompt file path with its size, and the skills folder path with its skill names as `caller:<name>`, followed by the line "The implementation agent and its subagents get this prompt after factory's rules and can use these skills; the reviewer does not. factory copies them into the run, so later edits do not affect it.";
-- always: the line "The implementation agent may start factory-worker subagents in the same worktree and sandbox; their cost counts toward the budget."
+- when the request has `implementation`: the prompt file path with its size, and the skills folder path with its skill names as `caller:<name>`, followed by the line "The implementation agent and its subagents get this prompt after factory's rules and can use these skills; the reviewer does not. factory copies them into the run, so later edits do not affect it." and the line "The agent and its subagents can read every copied file, everything inside each skill folder included.";
+- always: the line "The implementation agent may start factory-worker subagents in the same worktree and sandbox; their cost counts toward the run's cost and budget."
 
 Then ask: "Start this run?"
 
