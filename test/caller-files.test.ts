@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {
+  chmod,
   mkdir,
   mkdtemp,
   readFile,
+  readdir,
   rm,
   symlink,
   writeFile,
@@ -14,6 +16,7 @@ import {test} from 'node:test';
 
 import {
   CALLER_PLUGIN_NAME,
+  MAX_SKILLS_BYTES,
   MAX_SYSTEM_PROMPT_BYTES,
   callerDir,
   copyCallerFiles,
@@ -82,6 +85,7 @@ async function fixture(): Promise<{
 void test('constants', () => {
   assert.equal(CALLER_PLUGIN_NAME, 'caller');
   assert.equal(MAX_SYSTEM_PROMPT_BYTES, 65536);
+  assert.equal(MAX_SKILLS_BYTES, 10485760);
   assert.equal(callerDir('/r/run1'), '/r/run1/caller');
 });
 
@@ -199,11 +203,73 @@ void test('a missing plugin copy is refused on load', async () => {
   const {skillsDir, runPath} = await fixture();
   const request = requestWith({skillsDir});
   await copyCallerFiles(request, runPath);
-  const copy = path.join(runPath, 'caller', 'plugin');
-  await rm(copy, {recursive: true});
+  await rm(path.join(runPath, 'caller', 'plugin'), {recursive: true});
+  const copy = path.join(runPath, 'caller', 'plugin', 'skills');
   await assert.rejects(loadCallerFiles(request, runPath), {
     message: `Run copy missing: ${copy}`,
   });
+});
+
+void test('a copied skill without SKILL.md is refused on load', async () => {
+  const {skillsDir, runPath} = await fixture();
+  const request = requestWith({skillsDir});
+  await copyCallerFiles(request, runPath);
+  const copy = path.join(
+    runPath,
+    'caller',
+    'plugin',
+    'skills',
+    'greet',
+    'SKILL.md',
+  );
+  await rm(copy);
+  await assert.rejects(loadCallerFiles(request, runPath), {
+    message: `Run copy missing: ${copy}`,
+  });
+});
+
+void test('a link inside a skill that stays in its folder is copied as content', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await symlink(
+    path.join(skillsDir, 'greet', 'scripts', 'run.sh'),
+    path.join(skillsDir, 'greet', 'alias.sh'),
+  );
+  await copyCallerFiles(requestWith({skillsDir}), runPath);
+  assert.equal(
+    await readFile(
+      path.join(runPath, 'caller', 'plugin', 'skills', 'greet', 'alias.sh'),
+      'utf8',
+    ),
+    'echo',
+  );
+});
+
+void test('a SKILL.md with a byte order mark is accepted', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(skillsDir, 'bom', '\ufeff' + skillText('bom'));
+  const request = requestWith({skillsDir});
+  await copyCallerFiles(request, runPath);
+  const loaded = await loadCallerFiles(request, runPath);
+  assert.deepEqual(loaded?.plugin?.skills, ['caller:bom', 'caller:greet']);
+});
+
+void test('a skill linked to the run folder is refused without leftovers', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeFile(path.join(runPath, 'SKILL.md'), skillText('run-link'));
+  await symlink(runPath, path.join(skillsDir, 'run-link'));
+  await assert.rejects(copyCallerFiles(requestWith({skillsDir}), runPath), {
+    message:
+      'implementation.skillsDir: run-link could not be copied: ERR_FS_CP_EINVAL',
+  });
+  assert.deepEqual(await readdir(runPath), ['SKILL.md']);
+});
+
+void test('an existing caller folder is not replaced', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await mkdir(path.join(runPath, 'caller', 'keep'), {recursive: true});
+  await assert.rejects(copyCallerFiles(requestWith({skillsDir}), runPath));
+  assert.deepEqual(await readdir(runPath), ['caller']);
+  assert.deepEqual(await readdir(path.join(runPath, 'caller')), ['keep']);
 });
 
 void test('validateCallerFiles creates no folder', async () => {
@@ -409,6 +475,93 @@ const refusals: Refusal[] = [
       };
     },
   },
+  {
+    name: 'broken link inside a skill',
+    setup: async ({promptFile, skillsDir}) => {
+      await symlink(
+        path.join(skillsDir, 'greet', 'gone'),
+        path.join(skillsDir, 'greet', 'dangling'),
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: 'implementation.skillsDir: greet could not be copied: ENOENT',
+      };
+    },
+  },
+  {
+    name: 'broken link at the top of the skills folder',
+    setup: async ({root, promptFile, skillsDir}) => {
+      await symlink(path.join(root, 'gone'), path.join(skillsDir, 'dangling'));
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: dangling could not be copied: ENOENT',
+      };
+    },
+  },
+  {
+    name: 'link cycle inside a skill',
+    setup: async ({promptFile, skillsDir}) => {
+      await symlink(
+        path.join(skillsDir, 'greet'),
+        path.join(skillsDir, 'greet', 'scripts', 'up'),
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: 'implementation.skillsDir: greet could not be copied: ELOOP',
+      };
+    },
+  },
+  {
+    name: 'unreadable file inside a skill',
+    setup: async ({promptFile, skillsDir}) => {
+      await chmod(path.join(skillsDir, 'greet', 'scripts', 'run.sh'), 0o000);
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: 'implementation.skillsDir: greet could not be copied: EACCES',
+      };
+    },
+  },
+  {
+    name: 'link inside a skill pointing outside its folder',
+    setup: async ({promptFile, skillsDir}) => {
+      await symlink(
+        promptFile,
+        path.join(skillsDir, 'greet', 'scripts', 'out'),
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: `implementation.skillsDir: greet links outside its folder: ${path.join('scripts', 'out')}`,
+      };
+    },
+  },
+  {
+    name: 'skills larger than 10 MiB in total',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'big', skillText('big'));
+      const half = 5 * 1024 * 1024;
+      await writeFile(path.join(skillsDir, 'big', 'a.bin'), Buffer.alloc(half));
+      await writeFile(
+        path.join(skillsDir, 'greet', 'b.bin'),
+        Buffer.alloc(half),
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: 'implementation.skillsDir is larger than 10485760 bytes',
+      };
+    },
+  },
+  {
+    name: 'empty frontmatter name',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'blank-name', '---\nname:  \n---\n');
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: blank-name/SKILL.md frontmatter name is missing, expected blank-name',
+      };
+    },
+  },
 ];
 
 for (const refusal of refusals) {
@@ -419,5 +572,6 @@ for (const refusal of refusals) {
     await assert.rejects(validateCallerFiles(request), {message});
     await assert.rejects(copyCallerFiles(request, f.runPath), {message});
     assert.equal(existsSync(path.join(f.runPath, 'caller')), false);
+    assert.deepEqual(await readdir(f.runPath), []);
   });
 }
