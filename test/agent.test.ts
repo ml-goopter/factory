@@ -26,6 +26,7 @@ void test('returns the parsed structured output with session and cost', async ()
     response: {summary: 'done', count: 3},
     sessionId: 'sess-9',
     costUsd: 0.25,
+    subagents: 0,
   });
   assert.equal(queryFn.calls.length, 1);
   assert.equal(queryFn.calls[0].prompt, 'do it');
@@ -149,4 +150,59 @@ void test('no_result keeps a session id seen earlier in the stream', async () =>
     runStructuredAgent({prompt: 'p', schema, options: {}, queryFn}),
     {subtype: 'no_result', sessionId: 'sess-5', costUsd: 0},
   );
+});
+
+function toolUses(parent: string | null, names: string[]): SDKMessage {
+  return {
+    type: 'assistant',
+    parent_tool_use_id: parent,
+    session_id: 'sess-1',
+    uuid: '00000000-0000-0000-0000-000000000000',
+    message: {
+      role: 'assistant',
+      content: [
+        {type: 'text', text: 'starting'},
+        ...names.map((name, i) => ({
+          type: 'tool_use',
+          id: `tu-${i}`,
+          name,
+          input: {},
+        })),
+      ],
+    },
+  } as unknown as SDKMessage;
+}
+
+void test('counts top-level tool_use blocks named Task the same as Agent', async () => {
+  const queryFn = fakeQuery(
+    () => ({structured_output: {summary: 'x', count: 1}}),
+    {before: [toolUses(null, ['Agent', 'Task']), toolUses(null, ['Task'])]},
+  );
+  const run = await runStructuredAgent({
+    prompt: 'p',
+    schema,
+    options: {},
+    queryFn,
+  });
+  assert.equal(run.subagents, 3);
+});
+
+void test('ignores other tools and tool uses inside a subagent', async () => {
+  const queryFn = fakeQuery(
+    () => ({structured_output: {summary: 'x', count: 1}}),
+    {
+      before: [
+        toolUses(null, ['Read', 'Bash', 'Skill']),
+        toolUses('tu-1', ['Agent', 'Task']),
+        toolUses(null, ['Agent']),
+      ],
+    },
+  );
+  const run = await runStructuredAgent({
+    prompt: 'p',
+    schema,
+    options: {},
+    queryFn,
+  });
+  assert.equal(run.subagents, 1);
 });

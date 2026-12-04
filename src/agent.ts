@@ -10,6 +10,18 @@ export interface AgentRun<T> {
   response: T;
   sessionId: string;
   costUsd: number;
+  subagents: number;
+}
+
+const SUBAGENT_TOOLS = new Set(['Agent', 'Task']);
+
+function subagentStarts(message: SDKMessage): number {
+  if (message.type !== 'assistant' || message.parent_tool_use_id !== null) {
+    return 0;
+  }
+  return message.message.content.filter(
+    block => block.type === 'tool_use' && SUBAGENT_TOOLS.has(block.name),
+  ).length;
 }
 
 export class AgentRunError extends Error {
@@ -39,6 +51,7 @@ export async function runStructuredAgent<T>(params: {
     },
   };
   let sessionId = '';
+  let subagents = 0;
   for await (const message of params.queryFn({
     prompt: params.prompt,
     options,
@@ -46,6 +59,7 @@ export async function runStructuredAgent<T>(params: {
     if ('session_id' in message && typeof message.session_id === 'string') {
       sessionId = message.session_id;
     }
+    subagents += subagentStarts(message);
     if (message.type !== 'result') continue;
     const costUsd = message.total_cost_usd;
     if (message.subtype !== 'success') {
@@ -75,7 +89,12 @@ export async function runStructuredAgent<T>(params: {
         costUsd,
       );
     }
-    return {response: parsed.data, sessionId: message.session_id, costUsd};
+    return {
+      response: parsed.data,
+      sessionId: message.session_id,
+      costUsd,
+      subagents,
+    };
   }
   throw new AgentRunError(
     'Agent stream ended without a result message.',

@@ -17,11 +17,15 @@ export function fakeQuery(
   script: (
     params: QueryCall,
   ) => Promise<Partial<SDKResultMessage>> | Partial<SDKResultMessage>,
+  opts: {before?: SDKMessage[]} = {},
 ): FakeQuery {
   const calls: QueryCall[] = [];
   const fn = async function* (params: QueryCall): AsyncIterable<SDKMessage> {
     calls.push(params);
     const overrides = await script(params);
+    for (const message of opts.before ?? []) {
+      yield message;
+    }
     yield {
       type: 'result',
       subtype: 'success',
