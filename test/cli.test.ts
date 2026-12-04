@@ -799,7 +799,7 @@ void test('wait escalates a cancelled run that ignores SIGTERM', async () => {
     await writeWaitLock(home, pid);
     await writeFile(
       path.join(dir, 'cancelled.json'),
-      JSON.stringify({at: new Date(Date.now() - 20_000).toISOString()}),
+      JSON.stringify({at: new Date(Date.now() - 60_000).toISOString()}),
     );
     process.kill(-pid, 'SIGTERM');
     const {sleeps, sleep} = waitSleeper(

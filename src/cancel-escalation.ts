@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {readLiveLock, readLiveSpawned} from './run-lock.js';
 import {runDir} from './run-store.js';
 
-export const DEFAULT_SIGKILL_AFTER_MS = 10_000;
+export const DEFAULT_SIGKILL_AFTER_MS = 45_000;
 
 export interface LiveProcess {
   pid: number;

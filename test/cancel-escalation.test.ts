@@ -5,7 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
-import {escalateCancel} from '../src/cancel-escalation.js';
+import {
+  DEFAULT_SIGKILL_AFTER_MS,
+  escalateCancel,
+} from '../src/cancel-escalation.js';
+import {KILL_GRACE_MS} from '../src/shell.js';
 import {lockPath, processStartTime} from '../src/run-lock.js';
 
 const RUN_ID = '20261203T120000-abc123';
@@ -131,4 +135,9 @@ void test('escalateCancel returns undefined when the run is not live', async () 
     }),
     undefined,
   );
+});
+
+void test('the cancel SIGKILL follow-up waits past the shell kill grace', () => {
+  assert.equal(DEFAULT_SIGKILL_AFTER_MS, 45000);
+  assert.ok(DEFAULT_SIGKILL_AFTER_MS > KILL_GRACE_MS);
 });

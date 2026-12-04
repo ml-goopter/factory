@@ -562,8 +562,9 @@ by the MCP server the agent process gets the SIGTERM directly; for runs
 started by hand the SDK stops its agent process when the CLI exits. A run
 that has not taken its lock yet is signalled through the process recorded
 in `spawned.json`. If a later `pipeline_status` or `cancel_pipeline` call
-finds the run still alive more than 10 seconds after `cancelled.json` was
-written, it sends SIGKILL to the group.
+finds the run still alive more than 45 seconds after `cancelled.json` was
+written, it sends SIGKILL to the group. The 45 seconds lie past the run's
+30-second grace for its own commands, so those get their SIGKILL first.
 
 - The run keeps its last saved step and shows as `cancelled`. Resume it
   with `resume_pipeline` or `factory resume <runId>`.
