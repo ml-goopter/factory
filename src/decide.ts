@@ -52,7 +52,7 @@ export type Decision =
     };
 
 export const NO_PROGRESS =
-  'No progress: the last two rounds failed the same checks with the same changes';
+  'No progress: the last two check attempts failed the same checks with the same changes';
 
 export function decide(input: {
   implementationStatus: ImplementationResponse['status'];

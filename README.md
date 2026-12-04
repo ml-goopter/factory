@@ -23,7 +23,7 @@ Each round:
    makes no progress stops: when two check attempts in a row fail the same
    checks with the same changes (in practice a round's first check and its
    static retry), the run ends `blocked` with `error`
-   `No progress: the last two rounds failed the same checks with the same changes`.
+   `No progress: the last two check attempts failed the same checks with the same changes`.
 
 On approval factory commits the worktree to the branch `factory/<task.id>`.
 factory runs every git command (add, diff, status, worktree add, commit)

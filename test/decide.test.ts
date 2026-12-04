@@ -259,7 +259,7 @@ void test('decide stops blocked with a reason when a failed check made no progre
       kind: 'stop',
       outcome: 'blocked',
       reason:
-        'No progress: the last two rounds failed the same checks with the same changes',
+        'No progress: the last two check attempts failed the same checks with the same changes',
     },
   );
 });

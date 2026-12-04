@@ -428,7 +428,7 @@ void test('two failing checks with the same changes end the run blocked', async 
   assert.equal(response.outcome, 'blocked');
   assert.equal(
     response.error,
-    'No progress: the last two rounds failed the same checks with the same changes',
+    'No progress: the last two check attempts failed the same checks with the same changes',
   );
   assert.equal(response.rounds.length, 1);
   assert.equal(implementations, 2);
