@@ -19,6 +19,7 @@ Use the user's words after the command, or what they point to (an issue, a plan 
 
 - Repo: `git rev-parse --show-toplevel` in the session's folder. It must be an absolute path. If this is not a git repo, say so and stop.
 - Base ref: `git branch --show-current`. On a detached HEAD it prints nothing; use `git rev-parse HEAD` instead.
+- Uncommitted changes: run `git status --porcelain` and ignore any `.factory.json` line. If anything else is listed, the run will not include those changes, because it starts from the base commit; say so in the confirmation (step 5).
 
 ## 3. Task
 
@@ -52,15 +53,19 @@ The request has this shape:
 
 ## 4. Profile
 
-Call `mcp__factory__get_repo_profile` with `{"repoPath": "<repo root>"}`. It returns `{path, exists, profile?, error?}`.
+Call `mcp__factory__get_repo_profile` with `{"repoPath": "<repo root>"}`. It returns `{"path": "<path>", "exists": true|false}` plus `"profile"` or `"error"`.
 
-- `exists` and `profile`: use it as is. It is not new or changed.
+If it fails with `repo.path is a factory worktree; use the main checkout (<main>)`, the session is inside a factory run's worktree. Tell the user, and that a new run must start from the main checkout named in the error (for example a session opened there); stop.
+
+- `exists` and `profile`: use it as is. It is existing and unchanged; it is still shown in the confirmation.
 - `exists` is false: draft a profile (below). It is new.
 - `exists` with `error`: show the error, and draft a corrected profile from the current one and the build files. It is changed.
 
-A profile is `{"setup": [...], "checks": [...]}`. Each check is `{"name", "command"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. No other keys.
+A profile is `{"setup": ["<command>"], "checks": [<check>]}`. Each check is `{"name": "<name>", "command": "<command>"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. No other keys.
 
 To draft one, read the repo's build files: `package.json` scripts, `pyproject.toml`, `Makefile`, `Cargo.toml`, `go.mod`, lockfiles.
+
+Prefer direct tool invocations (for example `npx eslint .`, `npx tsc --noEmit`, `ruff check .`) over package-script indirection (`npm run lint`) where possible, so the commands shown are the commands that run.
 
 - `setup`: the install commands that the static tools need, matching the lockfile (for example `npm ci`, `uv sync`). Setup runs outside the sandbox, and the agents have no network, so installs belong here.
 - `checks`: static checks only: type check, lint, format. Add a `fix` command where the tool has one (for example `npx eslint --fix`, `ruff format`). Tests are not static checks; never add test suites.
@@ -72,7 +77,8 @@ Show one block with:
 
 - the task fields: id, title, goal, acceptance criteria, scope, context, max rounds, budget if any;
 - the repo and base ref;
-- the profile as JSON, when it is new or changed, with a line saying it will be saved to `<repo>/.factory.json`, uncommitted.
+- the profile's `setup` commands and `checks` (name and command, and `fix` when there is one), always. Setup runs outside the sandbox, so the user must see it every time. Mark the profile "(new)" or "(changed)" when you drafted it, with a line saying it will be saved to the `path` that `get_repo_profile` returned, uncommitted; otherwise mark it "(existing, unchanged)";
+- when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit.
 
 Then ask: "Start this run?"
 
@@ -83,7 +89,7 @@ If the user asks for any change, make it and show the whole block again. Start n
 On yes:
 
 1. If the profile is new or changed, call `mcp__factory__save_repo_profile` with `{"repoPath": "<repo root>", "profile": <profile>}`. Tell the user `.factory.json` was written and is not committed; committing it is up to them.
-2. Call `mcp__factory__start_pipeline` with `{"request": <request>}`. It returns `{runId, branch, worktreePath, waitCommand}`.
+2. Call `mcp__factory__start_pipeline` with `{"request": <request>}`. It returns `{"runId": "<runId>", "branch": "<branch>", "worktreePath": "<worktreePath>", "waitCommand": "<waitCommand>"}`.
 3. Show the run ID, branch and worktree path.
 
 ## 7. Watch
@@ -94,8 +100,8 @@ Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_
 
 When the background task ends:
 
-1. Call `mcp__factory__pipeline_status` with `{"runId"}`. Always do this, also when the wait command exited non-zero: the run may still be going. If the status is still `running`, say so, and run the same `waitCommand` in the background again.
-2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId"}`.
+1. Call `mcp__factory__pipeline_status` with `{"runId": "<runId>"}`. Always do this, also when the wait command exited non-zero: the run may still be going. If the status is still `running`, say so, and run the same `waitCommand` in the background again.
+2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId": "<runId>"}`.
 
 Report:
 

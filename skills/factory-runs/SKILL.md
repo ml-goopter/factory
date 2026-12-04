@@ -15,8 +15,8 @@ Call `mcp__factory__list_runs` with `{}` (20 runs, newest first). Show a short t
 
 ## `<runId>`: show one run
 
-1. Call `mcp__factory__pipeline_status` with `{"runId"}`.
-2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId"}`.
+1. Call `mcp__factory__pipeline_status` with `{"runId": "<runId>"}`.
+2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId": "<runId>"}`.
 
 Report:
 
@@ -33,11 +33,11 @@ When the status is `stopped` or `cancelled`, say so with the error if there is o
 
 ## `cancel <runId>`
 
-Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__cancel_pipeline` with `{"runId"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
+Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__cancel_pipeline` with `{"runId": "<runId>"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
 
 ## `resume <runId>`
 
-Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId"}`. It returns `{runId, waitCommand}`.
+Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 
 Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_background: true`. Never build the command yourself and never change it. Hand the prompt back to the user and do not poll.
 

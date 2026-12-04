@@ -87,15 +87,24 @@ factory's root.
 
 - Only `setup` and `checks` are allowed; any other key makes the profile
   invalid.
-- A run reads `<repo.path>/.factory.json` from disk, as the checkout has
-  it, at setup and again on every resume. It never reads the copy in the
-  run's worktree. A missing file fails the run with
-  `No repo profile: <repo.path>/.factory.json not found`, an invalid one
-  with `Invalid repo profile <path>: <issues>`.
+- A run reads `.factory.json` at the real path of the repository root
+  (`<root>/.factory.json`, symlinks resolved) from disk, as the checkout
+  has it, at setup and again on every resume. It never reads the copy in
+  the run's worktree. A missing file fails the run with
+  `No repo profile: <root>/.factory.json not found`, an invalid one with
+  `Invalid repo profile <path>: <issues>`.
 - `repo.path` must be the root of the git work tree (the same real path as
   `git rev-parse --show-toplevel`). Otherwise the run fails with
-  `repo.path must be the repository root (<toplevel>)`. This holds for
+  `repo.path must be the repository root (<toplevel>)`. A path that does
+  not exist fails with an `ENOENT` error naming it. This holds for
   `factory run`, `start_pipeline` and every resume.
+- `repo.path` must not be a factory worktree: a repository root that is
+  `<FACTORY_HOME>/work` or anything under it (real paths compared) fails
+  with `repo.path is a factory worktree; use the main checkout (<main>)`,
+  where `<main>` is the checkout the worktree belongs to (left out when git
+  cannot tell). An agent can write a `.factory.json` in its worktree, and
+  setup runs outside the sandbox, so a profile is never read from there.
+  Your own `git worktree` checkouts elsewhere are accepted.
 - `setup` runs once in a new worktree, before the first agent call.
 - Checks are static: type checks, linters, formatters. The review agent
   reruns the tests the implementation agent ran.
@@ -323,7 +332,8 @@ Errors come back as MCP tool errors with a plain message.
   `factory run <request.json> --run-id <runId>` with its output appended to
   `runs/<runId>/log.txt`. `branch` is `factory/<task.id>` and
   `worktreePath` is `<FACTORY_HOME>/work/<runId>`. Setup errors (no
-  profile, branch exists, unknown base ref) are not checked here; they show
+  profile, invalid profile, not the repo root, a factory worktree, branch
+  exists, unknown base ref) are not checked here; they show
   up through `pipeline_status` and `pipeline_result`. The output also has
   `waitCommand` (see below).
 - `pipeline_status({runId})` returns `{runId, status, step?, round?,
@@ -363,13 +373,15 @@ Errors come back as MCP tool errors with a plain message.
   `state.json` for runs made before `request.json` existed.
 - `get_repo_profile({repoPath})` returns `{path, exists, profile?,
   error?}`. `repoPath` must be absolute (`repoPath must be absolute`) and
-  the root of a git work tree (the same errors as `repo.path` above).
-  `path` is `<repoPath>/.factory.json`. `profile` is there when the file
+  the root of a git work tree and not a factory worktree (the same errors
+  as `repo.path` above, which also say `repo.path`; a path that does not
+  exist fails with an `ENOENT` error naming it). `path` is `.factory.json`
+  at the real path of the repository root, symlinks resolved. `profile` is there when the file
   is valid; when it exists but is invalid, `exists` is true and `error`
   lists the problems.
 - `save_repo_profile({repoPath, profile})` returns `{path}`. It checks
   `repoPath` the same way and `profile` against the profile schema (its
-  input schema), then writes `<repoPath>/.factory.json` atomically as
+  input schema), then writes `.factory.json` at the real repository root atomically as
   2-space JSON with a trailing newline, replacing any file there. An
   invalid profile writes nothing. It never commits and never runs a git
   command that changes the repo.
@@ -439,8 +451,11 @@ session, in any repo:
 - `/factory-implement <request>` turns a plain request into a factory task
   for the session's repo (the git root, on the current branch). It drafts
   a `.factory.json` when the repo has none, from the repo's build files and
-  with static checks only, shows the task and any new profile, and starts
-  the run only after you say yes. It then runs the `waitCommand` in the
+  with static checks only, shows the task and the profile's setup and
+  check commands every time (marked "(existing, unchanged)" when it did not
+  draft them) and notes uncommitted changes the run will not include, and
+  starts the run only after you say yes. It refuses to start from a
+  factory worktree and names the main checkout to use instead. It then runs the `waitCommand` in the
   background, hands the prompt back, and reports the outcome, findings,
   branch, worktree and agent sessions when the run ends. A saved
   `.factory.json` is left uncommitted.
