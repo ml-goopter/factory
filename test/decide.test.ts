@@ -251,3 +251,21 @@ void test('decide runs another round when blocking findings are open', () => {
     {kind: 'next_round'},
   );
 });
+
+void test('decide stops blocked with a reason when a failed check made no progress', () => {
+  assert.deepEqual(
+    decide({...baseDecideInput, staticPassed: false, noProgress: true}),
+    {
+      kind: 'stop',
+      outcome: 'blocked',
+      reason:
+        'No progress: the last two rounds failed the same checks with the same changes',
+    },
+  );
+});
+
+void test('decide ignores noProgress when the check passed', () => {
+  assert.deepEqual(decide({...baseDecideInput, noProgress: true}), {
+    kind: 'approve',
+  });
+});

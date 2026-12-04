@@ -48,7 +48,11 @@ export type Decision =
   | {
       kind: 'stop';
       outcome: Exclude<PipelineOutcome, 'approved' | 'max_rounds'>;
+      reason?: string;
     };
+
+export const NO_PROGRESS =
+  'No progress: the last two rounds failed the same checks with the same changes';
 
 export function decide(input: {
   implementationStatus: ImplementationResponse['status'];
@@ -56,12 +60,16 @@ export function decide(input: {
   openBlocking: number;
   spentUsd: number;
   maxBudgetUsd?: number;
+  noProgress?: boolean;
 }): Decision {
   if (input.implementationStatus === 'blocked') {
     return {kind: 'stop', outcome: 'blocked'};
   }
   if (input.staticPassed && input.openBlocking === 0) {
     return {kind: 'approve'};
+  }
+  if (!input.staticPassed && input.noProgress) {
+    return {kind: 'stop', outcome: 'blocked', reason: NO_PROGRESS};
   }
   if (
     input.maxBudgetUsd !== undefined &&

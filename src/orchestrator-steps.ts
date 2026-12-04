@@ -77,6 +77,36 @@ function failing(response: StaticCheckResponse): StaticCheckOutcome[] {
   return response.outcomes.filter(outcome => outcome.exitCode !== 0);
 }
 
+function failingNames(response: StaticCheckResponse): string {
+  return JSON.stringify(
+    failing(response)
+      .map(outcome => outcome.name)
+      .sort(),
+  );
+}
+
+function previousFailedCheck(
+  state: RunState,
+  round: Round,
+): StaticCheckResponse | undefined {
+  if (round.staticRetry) return round.staticCheck.response;
+  const previous = state.rounds.find(item => item.round === round.round - 1);
+  const check = previous && latestStaticCheck(previous);
+  return check && !check.passed ? check : undefined;
+}
+
+function madeNoProgress(state: RunState, round: Round): boolean {
+  const current = latestStaticCheck(round);
+  const previous = previousFailedCheck(state, round);
+  return (
+    !current.passed &&
+    previous !== undefined &&
+    !previous.passed &&
+    previous.changes.diff === current.changes.diff &&
+    failingNames(previous) === failingNames(current)
+  );
+}
+
 function implementationRequest(state: RunState): ImplementationRequest {
   const task = state.request.task;
   const current = currentRound(state);
@@ -306,6 +336,7 @@ export async function decideStep(
     openBlocking: state.ledger.open.length,
     spentUsd: state.spentUsd,
     maxBudgetUsd: state.request.limits.maxBudgetUsd,
+    noProgress: madeNoProgress(state, round),
   });
   if (decision.kind === 'approve') {
     return {outcome: 'approved', commit: await commitApproved(state, round)};
@@ -315,7 +346,9 @@ export async function decideStep(
     await moveTo(ctx, 'implementation');
     return undefined;
   }
-  return {outcome: decision.outcome};
+  return decision.reason === undefined
+    ? {outcome: decision.outcome}
+    : {outcome: decision.outcome, error: decision.reason};
 }
 
 export function buildResponse(
@@ -333,7 +366,10 @@ export function buildResponse(
     totalCostUsd: state.spentUsd,
   };
   if (ending.commit !== undefined) response.commit = ending.commit;
-  if (ending.outcome === 'error' && state.error !== undefined) {
+  if (
+    (ending.outcome === 'error' || ending.error !== undefined) &&
+    state.error !== undefined
+  ) {
     response.error = state.error;
   }
   return response;

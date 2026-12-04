@@ -19,7 +19,12 @@ Each round:
 3. A read-only review agent reviews the diff and reports findings. Blocking
    findings go back to the implementation agent in the next round. Nits never
    go back; they are listed in the response.
-4. factory decides: approve, start the next round, or stop.
+4. factory decides: approve, start the next round, or stop. A run that
+   makes no progress stops: when a check step fails with the same diff and
+   the same failing checks as the previous failed check step (the previous
+   round's, or the round's first check when this is the retry), the run
+   ends `blocked` with `error`
+   `No progress: the last two rounds failed the same checks with the same changes`.
 
 On approval factory commits the worktree to the branch `factory/<task.id>`.
 factory runs every git command (add, diff, status, worktree add, commit)
@@ -267,7 +272,8 @@ is an ordinary file.
 `task.tests` is optional and needs `tests` in the repo profile (see
 [Tests](#tests)). A run has no round limit: it goes on round after round
 until it is approved, blocked, errors, or spends `maxBudgetUsd`. Without
-`maxBudgetUsd` it stops only at approval, blocked or error. Older runs
+`maxBudgetUsd` it stops only at approval, blocked (including the
+no-progress stop above) or error. Older runs
 may show the outcome `max_rounds` from the round cap factory used to
 have; requests that still send `limits.maxRounds` are accepted and the
 value is ignored. `maxBudgetUsd` and `models` are optional;

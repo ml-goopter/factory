@@ -391,7 +391,7 @@ void test('a second static failure uses the round without review', async () => {
     implementations += 1;
     const bad = path.join(call.options!.cwd!, 'bad.txt');
     if (implementations <= 2) {
-      await writeFile(bad, 'bad\n');
+      await writeFile(bad, `bad ${implementations}\n`);
     } else {
       await rm(bad, {force: true});
       await writeGreeting(call);
@@ -410,6 +410,53 @@ void test('a second static failure uses the round without review', async () => {
     response.rounds[1].implementation.request.failedChecks.map(c => c.name),
     ['no-bad'],
   );
+});
+
+void test('two failing checks with the same changes end the run blocked', async () => {
+  const {repo, home} = await setup();
+  let implementations = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    implementations += 1;
+    await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.equal(
+    response.error,
+    'No progress: the last two rounds failed the same checks with the same changes',
+  );
+  assert.equal(response.rounds.length, 1);
+  assert.equal(implementations, 2);
+  assert.equal(response.commit, undefined);
+});
+
+void test('a failing check whose changes differ keeps the run going', async () => {
+  const {repo, home} = await setup();
+  let implementations = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    implementations += 1;
+    const cwd = call.options!.cwd!;
+    if (implementations <= 3) {
+      await writeFile(path.join(cwd, 'bad.txt'), `bad ${implementations}\n`);
+    } else {
+      await rm(path.join(cwd, 'bad.txt'), {force: true});
+      await writeGreeting(call);
+    }
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 2);
+  assert.equal(response.error, undefined);
 });
 
 void test('keeps running rounds past round 3 until the open finding is resolved', async () => {
@@ -1113,13 +1160,11 @@ void test('a file written by the test command never reaches an approved commit',
     await writeGreeting(call);
     return implemented();
   });
-  const req = testsRequest(repo);
-  req.limits = {maxBudgetUsd: 0.04};
-  const response = await runPipeline(req, {
+  const response = await runPipeline(testsRequest(repo), {
     queryFn: fake,
     factoryHome: home,
   });
-  assert.equal(response.outcome, 'budget_exceeded');
+  assert.equal(response.outcome, 'blocked');
   assert.equal(response.commit, undefined);
   assert.equal(
     await exists(path.join(response.worktreePath, 'artifact.txt')),
