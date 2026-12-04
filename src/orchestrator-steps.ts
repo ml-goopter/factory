@@ -301,8 +301,6 @@ export async function decideStep(
   const {state} = ctx;
   const round = requireRound(state);
   const decision = decide({
-    round: state.round,
-    maxRounds: state.request.limits.maxRounds,
     implementationStatus: latestImplementation(round).response.status,
     staticPassed: latestStaticCheck(round).passed,
     openBlocking: state.ledger.open.length,

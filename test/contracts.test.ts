@@ -7,6 +7,7 @@ import {
   FindingSchema,
   ImplementationResponseSchema,
   PipelineRequestSchema,
+  PipelineResponseSchema,
   RepoProfileSchema,
   ReviewAgentOutputSchema,
   TaskSchema,
@@ -22,7 +23,7 @@ const validRequest = {
     scope: {include: ['src/**']},
   },
   repo: {path: '/tmp/repo', baseRef: 'main'},
-  limits: {maxRounds: 2},
+  limits: {},
 };
 
 const validFinding = {
@@ -36,18 +37,37 @@ const validFinding = {
 
 void test('pipeline request parses without a budget', () => {
   const parsed = PipelineRequestSchema.parse(validRequest);
-  assert.equal(parsed.limits.maxRounds, 2);
-  assert.equal(parsed.limits.maxBudgetUsd, undefined);
+  assert.deepEqual(parsed.limits, {});
 });
 
-void test('pipeline request rejects maxRounds outside 1..3', () => {
-  for (const maxRounds of [4, 0]) {
-    const result = PipelineRequestSchema.safeParse({
-      ...validRequest,
-      limits: {maxRounds},
-    });
-    assert.equal(result.success, false);
-  }
+void test('pipeline request accepts maxRounds and drops it', () => {
+  const parsed = PipelineRequestSchema.parse({
+    ...validRequest,
+    limits: {maxRounds: 3, maxBudgetUsd: 5},
+  });
+  assert.deepEqual(parsed.limits, {maxBudgetUsd: 5});
+});
+
+void test('pipeline request rejects unknown limits', () => {
+  const result = PipelineRequestSchema.safeParse({
+    ...validRequest,
+    limits: {maxMinutes: 3},
+  });
+  assert.equal(result.success, false);
+});
+
+void test('pipeline response still accepts the max_rounds outcome', () => {
+  const result = PipelineResponseSchema.safeParse({
+    runId: 'r1',
+    outcome: 'max_rounds',
+    branch: 'factory/t1',
+    worktreePath: '/tmp/work/r1',
+    openFindings: [],
+    nits: [],
+    rounds: [],
+    totalCostUsd: 0,
+  });
+  assert.equal(result.success, true);
 });
 
 void test('pipeline request rejects unknown keys', () => {

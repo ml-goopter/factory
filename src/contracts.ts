@@ -128,16 +128,23 @@ export const ChangeSetSchema = z
   .strict();
 export type ChangeSet = z.infer<typeof ChangeSetSchema>;
 
+function withoutMaxRounds(limits: unknown): unknown {
+  if (typeof limits !== 'object' || limits === null || Array.isArray(limits)) {
+    return limits;
+  }
+  return Object.fromEntries(
+    Object.entries(limits).filter(([key]) => key !== 'maxRounds'),
+  );
+}
+
 export const PipelineRequestSchema = z
   .object({
     task: TaskSchema,
     repo: z.object({path: z.string(), baseRef: z.string()}).strict(),
-    limits: z
-      .object({
-        maxRounds: z.union([z.literal(1), z.literal(2), z.literal(3)]),
-        maxBudgetUsd: z.number().optional(),
-      })
-      .strict(),
+    limits: z.preprocess(
+      withoutMaxRounds,
+      z.object({maxBudgetUsd: z.number().optional()}).strict(),
+    ),
     models: z
       .object({
         implementation: AgentModelSchema.optional(),

@@ -67,7 +67,7 @@ function sampleRequest(repoPath = '/tmp/repo'): PipelineRequest {
       scope: {include: ['src/**']},
     },
     repo: {path: repoPath, baseRef: 'main'},
-    limits: {maxRounds: 2},
+    limits: {},
   };
 }
 
@@ -226,11 +226,19 @@ void test('start_pipeline publishes the request schema', async () => {
   const request = (
     start?.inputSchema.properties as Record<
       string,
-      {properties?: Record<string, unknown>}
+      {
+        properties?: Record<
+          string,
+          {properties?: Record<string, unknown>; required?: string[]}
+        >;
+      }
     >
   ).request;
   assert.ok(request.properties?.task);
   assert.ok(request.properties?.repo);
+  assert.deepEqual(Object.keys(request.properties?.limits.properties ?? {}), [
+    'maxBudgetUsd',
+  ]);
   assert.deepEqual(start?.inputSchema.required, ['request']);
 });
 

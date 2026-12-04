@@ -110,7 +110,7 @@ void test('runs a request file and prints the approved response', async () => {
         scope: {include: ['**']},
       },
       repo: {path: repo, baseRef: 'main'},
-      limits: {maxRounds: 1},
+      limits: {},
     }),
   );
   const queryFn = fakeQuery(async call => {
@@ -230,7 +230,7 @@ async function writeRequest(home: string, repoPath: string): Promise<string> {
         scope: {include: ['**']},
       },
       repo: {path: repoPath, baseRef: 'main'},
-      limits: {maxRounds: 1},
+      limits: {},
     }),
   );
   return requestFile;
@@ -435,7 +435,7 @@ void test('resume refuses a relative repo.path in state.json', async () => {
           scope: {include: ['**']},
         },
         repo: {path: 'some/repo', baseRef: 'main'},
-        limits: {maxRounds: 1},
+        limits: {},
       },
       worktreePath: path.join(home, 'work', RUN_ID),
       baseCommit: 'a'.repeat(40),
@@ -581,7 +581,7 @@ function waitState(step: string): Record<string, unknown> {
         scope: {include: ['src/**']},
       },
       repo: {path: '/tmp/repo', baseRef: 'main'},
-      limits: {maxRounds: 2},
+      limits: {},
     },
     worktreePath: `/tmp/work/${WAIT_RUN_ID}`,
     baseCommit: '0123456789abcdef0123456789abcdef01234567',

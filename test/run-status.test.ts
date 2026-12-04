@@ -52,7 +52,7 @@ function sampleRequest(title = 'Title'): PipelineRequest {
       scope: {include: ['src/**']},
     },
     repo: {path: '/tmp/repo', baseRef: 'main'},
-    limits: {maxRounds: 2},
+    limits: {},
   };
 }
 

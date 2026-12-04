@@ -73,7 +73,7 @@ async function setup(
 
 function request(
   repo: string,
-  limits: PipelineRequest['limits'] = {maxRounds: 3},
+  limits: PipelineRequest['limits'] = {},
 ): PipelineRequest {
   return {
     task: {
@@ -385,18 +385,26 @@ void test('an out-of-scope write is explained in the retry failedChecks', async 
 
 void test('a second static failure uses the round without review', async () => {
   const {repo, home} = await setup();
+  let implementations = 0;
   const fake = fakeQuery(async call => {
     if (isReview(call)) return reviewed({});
-    await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+    implementations += 1;
+    const bad = path.join(call.options!.cwd!, 'bad.txt');
+    if (implementations <= 2) {
+      await writeFile(bad, 'bad\n');
+    } else {
+      await rm(bad, {force: true});
+      await writeGreeting(call);
+    }
     return implemented();
   });
-  const response = await runPipeline(request(repo, {maxRounds: 2}), {
+  const response = await runPipeline(request(repo), {
     queryFn: fake,
     factoryHome: home,
   });
-  assert.equal(response.outcome, 'max_rounds');
+  assert.equal(response.outcome, 'approved');
   assert.equal(response.rounds.length, 2);
-  assert.equal(fake.calls.filter(isReview).length, 0);
+  assert.equal(fake.calls.filter(isReview).length, 1);
   assert.equal(response.rounds[0].review, undefined);
   assert.deepEqual(
     response.rounds[1].implementation.request.failedChecks.map(c => c.name),
@@ -404,7 +412,33 @@ void test('a second static failure uses the round without review', async () => {
   );
 });
 
-void test('stops at max rounds with the open finding', async () => {
+void test('keeps running rounds past round 3 until the open finding is resolved', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      if (reviews === 1) return reviewed({findings: [blocking]});
+      return reviewed({
+        priorStatus: [
+          {findingId: 'F1', status: reviews < 4 ? 'unresolved' : 'resolved'},
+        ],
+      });
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 4);
+  assert.deepEqual(response.openFindings, []);
+  assert.ok(response.commit);
+});
+
+void test('ends with the open finding when the budget runs out', async () => {
   const {repo, home} = await setup();
   let reviews = 0;
   const fake = fakeQuery(async call => {
@@ -417,13 +451,13 @@ void test('stops at max rounds with the open finding', async () => {
     await writeGreeting(call);
     return implemented();
   });
-  const response = await runPipeline(request(repo, {maxRounds: 2}), {
+  const response = await runPipeline(request(repo, {maxBudgetUsd: 0.06}), {
     queryFn: fake,
     factoryHome: home,
   });
-  assert.equal(response.outcome, 'max_rounds');
+  assert.equal(response.outcome, 'budget_exceeded');
   assert.equal(response.commit, undefined);
-  assert.equal(response.rounds.length, 2);
+  assert.equal(response.rounds.length, 3);
   assert.deepEqual(
     response.openFindings.map(f => f.id),
     ['F1'],
@@ -488,10 +522,10 @@ void test('an agent out of budget ends the run as budget_exceeded', async () => 
     session_id: 'impl-sess',
     total_cost_usd: 0.5,
   }));
-  const response = await runPipeline(
-    request(repo, {maxRounds: 3, maxBudgetUsd: 0.5}),
-    {queryFn: fake, factoryHome: home},
-  );
+  const response = await runPipeline(request(repo, {maxBudgetUsd: 0.5}), {
+    queryFn: fake,
+    factoryHome: home,
+  });
   assert.equal(response.outcome, 'budget_exceeded');
   assert.ok(Math.abs(response.totalCostUsd - 0.5) < 1e-9);
   assert.equal(response.commit, undefined);
@@ -531,10 +565,10 @@ void test('passes the remaining budget to each call', async () => {
     await writeGreeting(call);
     return {...implemented(), total_cost_usd: 0.4};
   });
-  const response = await runPipeline(
-    request(repo, {maxRounds: 3, maxBudgetUsd: 1}),
-    {queryFn: fake, factoryHome: home},
-  );
+  const response = await runPipeline(request(repo, {maxBudgetUsd: 1}), {
+    queryFn: fake,
+    factoryHome: home,
+  });
   const budgets = fake.calls.map(call => call.options?.maxBudgetUsd ?? NaN);
   assert.ok(Math.abs(budgets[0] - 1) < 1e-9);
   assert.ok(Math.abs(budgets[1] - 0.6) < 1e-9);
@@ -703,10 +737,10 @@ void test('a review out of budget ends the run as budget_exceeded', async () => 
     await writeGreeting(call);
     return implemented();
   });
-  const response = await runPipeline(
-    request(repo, {maxRounds: 3, maxBudgetUsd: 1}),
-    {queryFn: fake, factoryHome: home},
-  );
+  const response = await runPipeline(request(repo, {maxBudgetUsd: 1}), {
+    queryFn: fake,
+    factoryHome: home,
+  });
   assert.equal(response.outcome, 'budget_exceeded');
   assert.equal(response.commit, undefined);
   assert.equal(response.error, undefined);
@@ -1079,11 +1113,13 @@ void test('a file written by the test command never reaches an approved commit',
     await writeGreeting(call);
     return implemented();
   });
-  const response = await runPipeline(testsRequest(repo), {
+  const req = testsRequest(repo);
+  req.limits = {maxBudgetUsd: 0.04};
+  const response = await runPipeline(req, {
     queryFn: fake,
     factoryHome: home,
   });
-  assert.notEqual(response.outcome, 'approved');
+  assert.equal(response.outcome, 'budget_exceeded');
   assert.equal(response.commit, undefined);
   assert.equal(
     await exists(path.join(response.worktreePath, 'artifact.txt')),

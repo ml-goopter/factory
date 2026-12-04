@@ -51,7 +51,7 @@ function request(repo: string): PipelineRequest {
       scope: {include: ['**']},
     },
     repo: {path: repo, baseRef: 'main'},
-    limits: {maxRounds: 3},
+    limits: {},
   };
 }
 
@@ -118,6 +118,33 @@ void test('resumes a run that failed in review and approves it', async () => {
   assert.ok(isReview(working.calls[0]));
   assert.equal(response.rounds.length, 1);
   assert.ok(Math.abs(response.totalCostUsd - 0.02) < 1e-9);
+  assert.ok(response.commit);
+});
+
+void test('resumes a saved run whose request still has maxRounds', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  const runsDir = path.join(home, 'runs');
+  const stateFile = path.join(runsDir, failed.runId, 'state.json');
+  const raw = JSON.parse(await readFile(stateFile, 'utf8'));
+  raw.request.limits = {maxRounds: 1};
+  await writeFile(stateFile, JSON.stringify(raw));
+  const loaded = await loadState(runsDir, failed.runId);
+  assert.deepEqual(loaded.request.limits, {});
+
+  const response = await resumeRun(failed.runId, {
+    queryFn: workingFake(),
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
   assert.ok(response.commit);
 });
 

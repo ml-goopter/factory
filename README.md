@@ -28,7 +28,7 @@ so no git hook runs, including husky-style hooks in the worktree. These
 commands run outside the sandbox, and hook scripts kept in the repo are
 files the agent can edit. Before committing, factory checks that the
 worktree still matches the diff the static check saw. The run stops with
-`blocked`, `max_rounds`, `budget_exceeded` or `error` otherwise.
+`blocked`, `budget_exceeded` or `error` otherwise.
 
 ## Sandboxing
 
@@ -256,7 +256,7 @@ is an ordinary file.
     "tests": {"suites": ["test/greet.test.ts"]}
   },
   "repo": {"path": "/Users/me/Src/myrepo", "baseRef": "main"},
-  "limits": {"maxRounds": 3, "maxBudgetUsd": 10},
+  "limits": {"maxBudgetUsd": 10},
   "models": {
     "implementation": {"model": "claude-opus-5-5", "effort": "high"},
     "review": {"model": "claude-opus-5-5", "effort": "xhigh"}
@@ -265,8 +265,12 @@ is an ordinary file.
 ```
 
 `task.tests` is optional and needs `tests` in the repo profile (see
-[Tests](#tests)). `limits.maxRounds` is 1, 2 or 3. `maxBudgetUsd` and
-`models` are optional;
+[Tests](#tests)). A run has no round limit: it goes on round after round
+until it is approved, blocked, errors, or spends `maxBudgetUsd`. Without
+`maxBudgetUsd` it stops only at approval, blocked or error. Older runs
+may show the outcome `max_rounds` from the round cap factory used to
+have; requests that still send `limits.maxRounds` are accepted and the
+value is ignored. `maxBudgetUsd` and `models` are optional;
 the models above are the defaults. The branch `factory/<task.id>` must not
 exist yet in the repo.
 

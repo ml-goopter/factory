@@ -21,8 +21,6 @@ function finding(
 }
 
 const baseDecideInput = {
-  round: 1,
-  maxRounds: 3,
   implementationStatus: 'complete' as const,
   staticPassed: true,
   openBlocking: 0,
@@ -234,27 +232,13 @@ void test('decide approves when static passed and nothing blocking is open', () 
   });
 });
 
-void test('decide approves at round === maxRounds', () => {
-  assert.deepEqual(decide({...baseDecideInput, round: 3, maxRounds: 3}), {
-    kind: 'approve',
+void test('decide runs another round when static checks fail', () => {
+  assert.deepEqual(decide({...baseDecideInput, staticPassed: false}), {
+    kind: 'next_round',
   });
 });
 
-void test('decide stops max_rounds when the last round has open blocking findings', () => {
-  assert.deepEqual(
-    decide({...baseDecideInput, round: 2, maxRounds: 2, openBlocking: 1}),
-    {kind: 'stop', outcome: 'max_rounds'},
-  );
-});
-
-void test('decide stops max_rounds when static checks fail in the last round', () => {
-  assert.deepEqual(
-    decide({...baseDecideInput, round: 1, maxRounds: 1, staticPassed: false}),
-    {kind: 'stop', outcome: 'max_rounds'},
-  );
-});
-
-void test('decide runs another round when rounds remain', () => {
+void test('decide runs another round when blocking findings are open', () => {
   assert.deepEqual(decide({...baseDecideInput, openBlocking: 2}), {
     kind: 'next_round',
   });

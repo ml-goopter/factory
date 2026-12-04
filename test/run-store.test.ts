@@ -65,7 +65,7 @@ function sampleState(runId: string): RunState {
         scope: {include: ['src/**']},
       },
       repo: {path: '/tmp/repo', baseRef: 'main'},
-      limits: {maxRounds: 2},
+      limits: {},
     },
     worktreePath: `/tmp/work/${runId}`,
     baseCommit: '0123456789abcdef0123456789abcdef01234567',

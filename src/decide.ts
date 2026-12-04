@@ -45,11 +45,12 @@ export function applyReview(
 export type Decision =
   | {kind: 'approve'}
   | {kind: 'next_round'}
-  | {kind: 'stop'; outcome: Exclude<PipelineOutcome, 'approved'>};
+  | {
+      kind: 'stop';
+      outcome: Exclude<PipelineOutcome, 'approved' | 'max_rounds'>;
+    };
 
 export function decide(input: {
-  round: number;
-  maxRounds: number;
   implementationStatus: ImplementationResponse['status'];
   staticPassed: boolean;
   openBlocking: number;
@@ -67,9 +68,6 @@ export function decide(input: {
     input.spentUsd >= input.maxBudgetUsd
   ) {
     return {kind: 'stop', outcome: 'budget_exceeded'};
-  }
-  if (input.round >= input.maxRounds) {
-    return {kind: 'stop', outcome: 'max_rounds'};
   }
   return {kind: 'next_round'};
 }
