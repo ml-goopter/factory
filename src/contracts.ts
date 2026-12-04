@@ -191,6 +191,7 @@ export const ImplementationResponseSchema = z
     blockers: z.array(z.string()),
     testSuites: z
       .array(z.object({suite: z.string(), file: z.string()}).strict())
+      .max(20)
       .optional(),
   })
   .strict();

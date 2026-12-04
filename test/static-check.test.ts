@@ -661,19 +661,61 @@ void test('spec env cannot override the factory variables', async () => {
   assert.match(tests.outputTail, /^run: 20261204T182457-B95C82$/m);
 });
 
-void test('testEnv adds the run id and slot to the check env', () => {
+void test('testEnv adds the spec env, run id and slot to the check env', () => {
   const ctx = {
     worktreePath: '/w',
     baseRef: 'main',
     round: 3,
     runId: '20261204T182457-B95C82',
   };
-  const env = testEnv(ctx);
+  const spec: TestSpec = {
+    command: '{suites}',
+    suitePattern: '.*',
+    env: {EXTRA: 'extra', FACTORY_RUN_ID: 'mine'},
+  };
+  const env = testEnv(spec, ctx);
+  assert.equal(env.EXTRA, 'extra');
+  assert.equal(env.PATH, process.env.PATH);
   assert.equal(env.FACTORY_WORKTREE, '/w');
   assert.equal(env.FACTORY_BASE_REF, 'main');
   assert.equal(env.FACTORY_ROUND, '3');
   assert.equal(env.FACTORY_RUN_ID, '20261204T182457-B95C82');
   assert.equal(env.FACTORY_RUN_SLOT, 'factory_20261204t182457_b95c82');
   assert.equal(env.FACTORY_CHANGED_FILES, undefined);
-  assert.equal(testEnv(ctx, '/list').FACTORY_CHANGED_FILES, '/list');
+  assert.equal(testEnv(spec, ctx, '/list').FACTORY_CHANGED_FILES, '/list');
+});
+
+void test('the gate does not run on an empty change set', async () => {
+  const tools = await testSetup();
+  await writeFile(
+    path.join(tools.worktree, 'src/a.ts'),
+    'export const a = 1;\n',
+  );
+  const response = await runStaticCheck(testRequest(tools));
+  assert.equal(response.changes.files.length, 0);
+  assert.equal(
+    response.outcomes.find(o => o.name === 'tests'),
+    undefined,
+  );
+  assert.equal(existsSync(tools.marker), false);
+});
+
+void test('the gate output tail is capped after the not-gated notes', async () => {
+  const tools = await testSetup();
+  const agentSuites = Array.from({length: 5}, (_, i) => ({
+    suite: `dropped_${i}`,
+    file: `missing_${i}.ts`,
+  }));
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {command: 'seq 1 300 # {suites}'},
+      agentSuites,
+    }),
+  );
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  const lines = tests.outputTail.split('\n');
+  assert.equal(lines.at(-1), '');
+  assert.equal(lines.length - 1, 200);
+  assert.equal(lines.at(-2), '300');
 });

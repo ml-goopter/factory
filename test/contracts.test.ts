@@ -209,6 +209,21 @@ void test('implementation response accepts test suites', () => {
   assert.equal(result.success, true);
 });
 
+void test('implementation response accepts at most 20 test suites', () => {
+  const testSuites = (n: number) =>
+    Array.from({length: n}, (_, i) => ({suite: `s${i}`, file: `f${i}`}));
+  for (const [n, ok] of [
+    [20, true],
+    [21, false],
+  ] as const) {
+    const result = ImplementationResponseSchema.safeParse({
+      ...validImplementationResponse,
+      testSuites: testSuites(n),
+    });
+    assert.equal(result.success, ok, String(n));
+  }
+});
+
 void test('implementation response draft-07 JSON schema builds', () => {
   const schema = z.toJSONSchema(ImplementationResponseSchema, {
     target: 'draft-7',

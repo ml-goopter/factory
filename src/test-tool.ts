@@ -3,7 +3,7 @@ import type {McpSdkServerConfigWithInstance} from '@anthropic-ai/claude-agent-sd
 import {z} from 'zod';
 
 import type {AgentTestRun, Task, TestSpec} from './contracts.js';
-import {collectChangeSet} from './git.js';
+import {collectChangeSet, git} from './git.js';
 import {runShell} from './shell.js';
 import {keepWorktree, tail} from './static-check.js';
 import type {SnapshotRecorder} from './static-check.js';
@@ -18,6 +18,7 @@ export const RUN_TESTS_TOOL = 'mcp__factory_tests__run_tests';
 
 const DEFAULT_LIMIT = 10;
 const LIMIT_REACHED = 'Test run limit reached for this round';
+const IN_PROGRESS = 'A test run is already in progress';
 const TOOL_TIMEOUT_MARGIN_MS = 60000;
 
 export interface TestRunResult {
@@ -30,16 +31,6 @@ export interface TestRunResult {
 export interface TestRunner {
   timeoutMs: number;
   run(suites: string[]): Promise<TestRunResult | {error: string}>;
-}
-
-function commandEnv(
-  spec: TestSpec,
-  env: Record<string, string>,
-): Record<string, string> {
-  const factoryVars = Object.entries(env).filter(([key]) =>
-    key.startsWith('FACTORY_'),
-  );
-  return {...env, ...spec.env, ...Object.fromEntries(factoryVars)};
 }
 
 export function createTestRunner(opts: {
@@ -55,9 +46,9 @@ export function createTestRunner(opts: {
   const {spec, worktreePath} = opts;
   const limit = opts.limit ?? DEFAULT_LIMIT;
   const timeoutMs = spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS;
-  const env = commandEnv(spec, opts.env);
+  const env = opts.env;
   let calls = 0;
-  let queue: Promise<unknown> = Promise.resolve();
+  let running = false;
 
   async function execute(suites: string[]): Promise<TestRunResult> {
     const at = new Date().toISOString();
@@ -76,6 +67,7 @@ export function createTestRunner(opts: {
         }),
       opts.snapshot,
     );
+    await git(worktreePath, ['reset', '-q']);
     const output = tail(result.output);
     const outputTail =
       changed.length > 0
@@ -104,13 +96,19 @@ export function createTestRunner(opts: {
       if (!valid.ok) {
         return {error: valid.error};
       }
+      if (running) {
+        return {error: IN_PROGRESS};
+      }
       if (calls >= limit) {
         return {error: LIMIT_REACHED};
       }
       calls += 1;
-      const next = queue.then(() => execute(suites));
-      queue = next.catch(() => undefined);
-      return next;
+      running = true;
+      try {
+        return await execute(suites);
+      } finally {
+        running = false;
+      }
     },
   };
 }
@@ -133,6 +131,7 @@ export function testToolServer(
   return createSdkMcpServer({
     name: 'factory_tests',
     tools: [runTests],
+    alwaysLoad: true,
     timeout: runner.timeoutMs + TOOL_TIMEOUT_MARGIN_MS,
   });
 }

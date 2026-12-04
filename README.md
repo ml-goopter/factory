@@ -195,8 +195,11 @@ suites plus the suites the implementation agent lists in `testSuites` (each
 with its test file), without duplicates. An agent suite is gated only if
 its file is in the run's change set and inside the task scope; a dropped
 suite is listed at the top of the gate's output as
-`Not gated: <suite> (<file> not changed in scope)`. With no gated suites the
-gate is skipped and the step has no `tests` outcome. Any non-zero exit,
+`Not gated: <suite> (<file> not changed in scope)`. The agent lists at most
+20 suites in `testSuites`. With no gated suites the gate is skipped and the
+step has no `tests` outcome. The gate is also skipped when the
+implementation agent reported `blocked` or the change set is empty. The
+gate's output, notes included, is capped at its last 200 lines. Any non-zero exit,
 timeout or invalid suite fails the gate, which then goes back to the
 implementation agent in `failedChecks` like a failed static check (on the
 retry after review, the run goes to the decision like any failed check).
@@ -228,14 +231,19 @@ with the same environment, minus `FACTORY_CHANGED_FILES`. It returns
 `{exitCode, passed, outputTail, durationMs}`; a refused input returns the
 reason as a tool error.
 
-- One test run at a time per factory run; a second call waits for the
-  first.
+- The tool is always loaded into the agent's prompt, never deferred
+  behind tool search.
+- One test run at a time per factory run; a call made while another is
+  running is refused with `A test run is already in progress` and does not
+  count toward the limit.
 - At most 10 calls per implementation call (the retry after a failed check
   in the same round is a second call); the 11th returns
   `Test run limit reached for this round`. Refused calls do not count.
 - The tool call may last the test `timeoutMs` plus 60000 ms.
 - If the command changed the worktree, factory restores it and the output
   starts with `Test command changed the worktree (reverted): <paths>`.
+  After every call the index is unstaged again (`git reset -q`), so the
+  worktree is back to its state before the run.
 - Each call is saved to `state.json` as it finishes and ends up in the
   round as `agentTestRuns` (or in `staticRetry.agentTestRuns`): suites,
   exit code, duration, the files changed at that moment, output tail and

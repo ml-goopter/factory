@@ -1241,6 +1241,33 @@ void test('the gate saves its snapshot in state while the command runs', async (
   assert.equal(state.testSnapshot, undefined);
 });
 
+void test('a blocked implementation does not run the test gate', async () => {
+  const capture = await mkdtemp(path.join(os.tmpdir(), 'factory-capture-'));
+  cleanup.push(capture);
+  const marker = path.join(capture, 'ran');
+  const {repo, home} = await setup({
+    ...DEFAULT_PROFILE,
+    tests: {command: `touch '${marker}' # {suites}`, suitePattern: '[a-z_]+'},
+  });
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented({status: 'blocked', blockers: ['stuck']});
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.equal(await exists(marker), false);
+  assert.equal(
+    response.rounds[0].staticCheck.response.outcomes.find(
+      o => o.name === 'tests',
+    ),
+    undefined,
+  );
+});
+
 async function callRunTests(call: QueryCall, suites: string[]) {
   const server = call.options?.mcpServers?.factory_tests as
     McpSdkServerConfigWithInstance | undefined;

@@ -235,6 +235,7 @@ void test('the tests prompt explains the run_tests tool', () => {
     'outside the sandbox',
     testSpec.suitePattern,
     'testSuites',
+    'reset to its state before the run',
   ]) {
     assert.ok(text.includes(phrase), phrase);
   }

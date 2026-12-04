@@ -9,6 +9,7 @@ import type {
   StaticCheckOutcome,
   StaticCheckRequest,
   StaticCheckResponse,
+  TestSpec,
 } from './contracts.js';
 import {collectChangeSet, git, inScope} from './git.js';
 import {runShell} from './shell.js';
@@ -105,10 +106,11 @@ function testVars(
 }
 
 export function testEnv(
+  spec: TestSpec,
   ctx: TestContext,
   changedFilesPath?: string,
 ): Record<string, string> {
-  return {...baseEnv(), ...testVars(ctx, changedFilesPath)};
+  return {...baseEnv(), ...spec.env, ...testVars(ctx, changedFilesPath)};
 }
 
 function scopeOutcome(outOfScope: string[]): StaticCheckOutcome {
@@ -201,7 +203,7 @@ async function runTestGate(
       name: 'tests',
       command: tests.spec.command,
       exitCode: 1,
-      outputTail: withNotes(notes, valid.error),
+      outputTail: tail(withNotes(notes, valid.error)),
       durationMs: 0,
     };
   }
@@ -212,16 +214,12 @@ async function runTestGate(
         'tests',
         fillTestCommand(tests.spec, suites),
         req.worktreePath,
-        {
-          ...baseEnv(),
-          ...tests.spec.env,
-          ...testVars({...req, runId: tests.runId}, listFile),
-        },
+        testEnv(tests.spec, {...req, runId: tests.runId}, listFile),
         tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
       ),
     snapshot,
   );
-  outcome.outputTail = withNotes(notes, outcome.outputTail);
+  outcome.outputTail = tail(withNotes(notes, outcome.outputTail));
   if (changed.length > 0) {
     const separator =
       outcome.outputTail === '' || outcome.outputTail.endsWith('\n')
@@ -312,7 +310,11 @@ export async function runStaticCheck(
     if (changes.outOfScope.length > 0) {
       outcomes.push(scopeOutcome(changes.outOfScope));
     }
-    if (req.tests && outcomes.every(outcome => outcome.exitCode === 0)) {
+    if (
+      req.tests &&
+      changes.files.length > 0 &&
+      outcomes.every(outcome => outcome.exitCode === 0)
+    ) {
       const tests = await runTestGate(
         req,
         req.tests,

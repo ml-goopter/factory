@@ -21,8 +21,11 @@ export function implementationTestsPrompt(spec: TestSpec): string {
     'suites you name; each suite must fully match the regular expression ' +
     `\`${spec.suitePattern}\`. Use it to see a new test fail before you ` +
     'write the code and pass after. Its results are for your own use; ' +
-    'factory runs the test gate itself after you finish. List every suite ' +
-    'you add in testSuites with its test file.'
+    'factory runs the test gate itself after you finish. After each ' +
+    'run_tests call the worktree is reset to its state before the run: ' +
+    'files the test command wrote are removed. One run at a time; a call ' +
+    'made while another runs is refused. List every suite you add in ' +
+    'testSuites with its test file.'
   );
 }
 

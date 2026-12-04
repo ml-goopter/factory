@@ -207,7 +207,7 @@ function agentTests(ctx: StepContext, spec: TestSpec) {
   return {
     spec,
     baseRef: state.baseCommit,
-    env: testEnv({
+    env: testEnv(spec, {
       worktreePath: state.worktreePath,
       baseRef: state.baseCommit,
       round: state.round,
@@ -257,7 +257,7 @@ export async function staticCheckStep(
     checks: ctx.checks,
     scope: state.request.task.scope,
   };
-  if (ctx.tests) {
+  if (ctx.tests && pending.response.status !== 'blocked') {
     request.tests = {
       spec: ctx.tests,
       suites: state.request.task.tests?.suites ?? [],
