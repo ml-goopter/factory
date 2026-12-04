@@ -340,3 +340,40 @@ void test('resume refuses a run whose repo.path is a factory worktree', async ()
   assert.equal(working.calls.length, 0);
   await assert.rejects(readFile(marker), {code: 'ENOENT'});
 });
+
+void test('resume refuses a task with tests once the profile drops its tests command', async () => {
+  const {repo, home} = await setup();
+  const profile = path.join(await realpath(repo), '.factory.json');
+  const checks = [{name: 'no-bad', command: 'test ! -f bad.txt', fix: 'true'}];
+  await writeFile(
+    profile,
+    JSON.stringify({
+      checks,
+      tests: {command: 'echo {suites}', suitePattern: '[a-z_]+'},
+    }),
+  );
+  const req = request(repo);
+  req.task.tests = {suites: ['greet_suite']};
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(req, {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  await writeFile(profile, JSON.stringify({checks}));
+  const working = workingFake();
+  const refused = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(refused.outcome, 'error');
+  assert.equal(
+    refused.error,
+    'Task has tests but the repo profile has no tests command',
+  );
+  assert.equal(working.calls.length, 0);
+});

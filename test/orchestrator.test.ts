@@ -986,3 +986,76 @@ void test('a repo.path that is a factory worktree ends with an error before setu
   assert.equal(await exists(marker), false);
   assert.equal(await exists(path.join(home, 'work', response.runId)), false);
 });
+
+const TESTS_PROFILE: RepoProfile = {
+  ...DEFAULT_PROFILE,
+  tests: {
+    command: 'test "$(cat hello.txt)" = hello && echo ran {suites}',
+    suitePattern: '[a-z_]+',
+  },
+};
+
+function testsRequest(repo: string): PipelineRequest {
+  const req = request(repo);
+  req.task.tests = {suites: ['greet_suite']};
+  return req;
+}
+
+void test('a task with tests in a repo without a tests command ends at setup', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    'Task has tests but the repo profile has no tests command',
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+});
+
+void test('approves when the repo tests pass in the gate', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const outcomes = response.rounds[0].staticCheck.response.outcomes;
+  const tests = outcomes.find(outcome => outcome.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.exitCode, 0);
+  assert.match(tests.outputTail, /^ran greet_suite$/m);
+});
+
+void test('a failed test gate goes back to the agent in failedChecks', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  let impls = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    impls += 1;
+    await writeGreeting(call, impls === 1 ? 'bye\n' : 'hello\n');
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds[0];
+  assert.equal(round.staticCheck.response.passed, false);
+  assert.ok(round.staticRetry);
+  assert.deepEqual(
+    round.staticRetry.implementation.request.failedChecks.map(c => c.name),
+    ['tests'],
+  );
+  assert.equal(fake.calls.filter(isReview).length, 1);
+});

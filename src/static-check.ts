@@ -10,8 +10,14 @@ import type {
   StaticCheckRequest,
   StaticCheckResponse,
 } from './contracts.js';
-import {collectChangeSet} from './git.js';
+import {collectChangeSet, inScope} from './git.js';
 import {runShell} from './shell.js';
+import {
+  DEFAULT_TEST_TIMEOUT_MS,
+  fillTestCommand,
+  testRunSlot,
+  validateSuites,
+} from './test-spec.js';
 
 const DEFAULT_TIMEOUT_MS = 300000;
 const TAIL_LINES = 200;
@@ -64,6 +70,39 @@ function baseEnv(): Record<string, string> {
   return env;
 }
 
+interface CheckContext {
+  worktreePath: string;
+  baseRef: string;
+  round: number;
+}
+
+function factoryEnv(
+  ctx: CheckContext,
+  changedFilesPath?: string,
+): Record<string, string> {
+  const env: Record<string, string> = {
+    FACTORY_WORKTREE: ctx.worktreePath,
+    FACTORY_BASE_REF: ctx.baseRef,
+    FACTORY_ROUND: String(ctx.round),
+  };
+  if (changedFilesPath !== undefined) {
+    env.FACTORY_CHANGED_FILES = changedFilesPath;
+  }
+  return env;
+}
+
+export function testEnv(
+  ctx: CheckContext & {runId: string},
+  changedFilesPath?: string,
+): Record<string, string> {
+  return {
+    ...baseEnv(),
+    ...factoryEnv(ctx, changedFilesPath),
+    FACTORY_RUN_ID: ctx.runId,
+    FACTORY_RUN_SLOT: testRunSlot(ctx.runId),
+  };
+}
+
 function scopeOutcome(outOfScope: string[]): StaticCheckOutcome {
   return {
     name: 'scope',
@@ -73,6 +112,85 @@ function scopeOutcome(outOfScope: string[]): StaticCheckOutcome {
       'Files changed outside the task scope:\n' + outOfScope.join('\n'),
     durationMs: 0,
   };
+}
+
+type TestGate = NonNullable<StaticCheckRequest['tests']>;
+
+function gateSuites(
+  tests: TestGate,
+  changes: ChangeSet,
+  scope: StaticCheckRequest['scope'],
+): {suites: string[]; notes: string[]} {
+  const changed = new Set(changes.files.map(file => file.path));
+  const suites = new Set(tests.suites);
+  const notes: string[] = [];
+  for (const {suite, file} of tests.agentSuites) {
+    if (changed.has(file) && inScope(file, scope)) {
+      suites.add(suite);
+    } else if (!suites.has(suite)) {
+      notes.push(`Not gated: ${suite} (${file} not changed in scope)`);
+    }
+  }
+  return {suites: [...suites], notes};
+}
+
+function sameChanges(a: ChangeSet, b: ChangeSet): boolean {
+  const paths = (changes: ChangeSet) =>
+    changes.files.map(file => file.path).join('\0');
+  return a.diff === b.diff && paths(a) === paths(b);
+}
+
+function withNotes(notes: string[], output: string): string {
+  return notes.map(note => `${note}\n`).join('') + output;
+}
+
+async function runTestGate(
+  req: StaticCheckRequest,
+  tests: TestGate,
+  changes: ChangeSet,
+  listFile: string,
+): Promise<StaticCheckOutcome | undefined> {
+  const {suites, notes} = gateSuites(tests, changes, req.scope);
+  if (suites.length === 0) {
+    return undefined;
+  }
+  const valid = validateSuites(tests.spec, suites);
+  if (!valid.ok) {
+    return {
+      name: 'tests',
+      command: tests.spec.command,
+      exitCode: 1,
+      outputTail: withNotes(notes, valid.error),
+      durationMs: 0,
+    };
+  }
+  const outcome = await runCommand(
+    'tests',
+    fillTestCommand(tests.spec, suites),
+    req.worktreePath,
+    {
+      ...testEnv({...req, runId: tests.runId}, listFile),
+      ...tests.spec.env,
+    },
+    tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+  );
+  outcome.outputTail = withNotes(notes, outcome.outputTail);
+  const after = await collectChangeSet(
+    req.worktreePath,
+    req.baseRef,
+    req.scope,
+  );
+  if (!sameChanges(changes, after)) {
+    const separator =
+      outcome.outputTail === '' || outcome.outputTail.endsWith('\n')
+        ? ''
+        : '\n';
+    outcome.outputTail = `${outcome.outputTail}${separator}Test command changed the worktree`;
+    if (outcome.exitCode === 0) {
+      outcome.exitCode = 1;
+    }
+  }
+  return outcome;
 }
 
 export async function runSetup(
@@ -118,10 +236,7 @@ export async function runStaticCheck(
     const envFor = (check: StaticCheck): Record<string, string> => ({
       ...baseEnv(),
       ...check.env,
-      FACTORY_WORKTREE: req.worktreePath,
-      FACTORY_BASE_REF: req.baseRef,
-      FACTORY_ROUND: String(req.round),
-      FACTORY_CHANGED_FILES: listFile,
+      ...factoryEnv(req, listFile),
     });
     await writeFile(listFile, changedList(before));
     for (const check of applicable) {
@@ -153,6 +268,12 @@ export async function runStaticCheck(
     }
     if (changes.outOfScope.length > 0) {
       outcomes.push(scopeOutcome(changes.outOfScope));
+    }
+    if (req.tests && outcomes.every(outcome => outcome.exitCode === 0)) {
+      const tests = await runTestGate(req, req.tests, changes, listFile);
+      if (tests) {
+        outcomes.push(tests);
+      }
     }
     const passed = outcomes.every(outcome => outcome.exitCode === 0);
     return {passed, changes, outcomes};

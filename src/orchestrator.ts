@@ -3,7 +3,14 @@ import path from 'node:path';
 import {AgentRunError} from './agent.js';
 import type {QueryFn} from './agent.js';
 import {PipelineRequestSchema} from './contracts.js';
-import type {PipelineRequest, PipelineResponse, RunState} from './contracts.js';
+import type {
+  PipelineRequest,
+  PipelineResponse,
+  RepoProfile,
+  RunState,
+  Task,
+  TestSpec,
+} from './contracts.js';
 import {emptyLedger} from './decide.js';
 import {branchExists, createWorktree, resolveCommit} from './git.js';
 import {
@@ -44,6 +51,13 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function resolveTests(task: Task, profile: RepoProfile): TestSpec | undefined {
+  if (task.tests && !profile.tests) {
+    throw new Error('Task has tests but the repo profile has no tests command');
+  }
+  return profile.tests;
+}
+
 async function prepare(
   state: RunState,
   factoryHome: string,
@@ -52,6 +66,7 @@ async function prepare(
   try {
     const root = await requireUsableRepoRoot(repo.path, factoryHome);
     const profile = await loadRepoProfile(root);
+    resolveTests(task, profile);
     state.baseCommit = await resolveCommit(root, repo.baseRef);
     const branch = branchName(task);
     if (await branchExists(root, branch)) {
@@ -157,6 +172,7 @@ export async function continueRun(
     const root = await requireUsableRepoRoot(repo.path, deps.factoryHome);
     const profile = await loadRepoProfile(root);
     ctx.checks = resolveChecks(task, profile);
+    ctx.tests = resolveTests(task, profile);
     while (!ending) {
       ending = await advance(ctx);
     }

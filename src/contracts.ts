@@ -198,6 +198,17 @@ export const StaticCheckRequestSchema = z
     round: z.number(),
     checks: z.array(StaticCheckSchema),
     scope: TaskSchema.shape.scope,
+    tests: z
+      .object({
+        spec: TestSpecSchema,
+        suites: z.array(z.string()),
+        agentSuites: z.array(
+          z.object({suite: z.string(), file: z.string()}).strict(),
+        ),
+        runId: z.string(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 export type StaticCheckRequest = z.infer<typeof StaticCheckRequestSchema>;

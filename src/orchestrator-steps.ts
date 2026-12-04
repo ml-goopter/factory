@@ -14,6 +14,7 @@ import type {
   StaticCheckRequest,
   StaticCheckResponse,
   Task,
+  TestSpec,
 } from './contracts.js';
 import {applyReview, decide} from './decide.js';
 import {collectChangeSet, commitAll, git} from './git.js';
@@ -27,6 +28,7 @@ export interface StepContext {
   queryFn: QueryFn;
   runsDir: string;
   checks: StaticCheck[];
+  tests?: TestSpec;
   pending?: AgentCall<ImplementationRequest, ImplementationResponse>;
 }
 
@@ -196,6 +198,14 @@ export async function staticCheckStep(
     checks: ctx.checks,
     scope: state.request.task.scope,
   };
+  if (ctx.tests) {
+    request.tests = {
+      spec: ctx.tests,
+      suites: state.request.task.tests?.suites ?? [],
+      agentSuites: pending.response.testSuites ?? [],
+      runId: state.runId,
+    };
+  }
   const response = await runStaticCheck(request);
   ctx.pending = undefined;
   const current = currentRound(state);

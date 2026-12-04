@@ -1,13 +1,25 @@
 import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
-import {readFile, rename, rm, unlink, writeFile} from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import {after, test} from 'node:test';
 
-import type {StaticCheck, StaticCheckRequest} from '../src/contracts.js';
+import type {
+  StaticCheck,
+  StaticCheckRequest,
+  TestSpec,
+} from '../src/contracts.js';
 import {createWorktree} from '../src/git.js';
 import {runShell} from '../src/shell.js';
-import {runSetup, runStaticCheck} from '../src/static-check.js';
+import {runSetup, runStaticCheck, testEnv} from '../src/static-check.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const cleanup: string[] = [];
@@ -327,4 +339,261 @@ void test('adding .factory.j\u017Fon fails the scope check', async () => {
   const name = '.factory.j\u017Fon';
   await writeFile(path.join(worktree, name), '{"checks": []}\n');
   await assertProfileRejected(worktree, name);
+});
+
+interface TestTools {
+  worktree: string;
+  script: string;
+  exitFile: string;
+  marker: string;
+}
+
+async function testSetup(): Promise<TestTools> {
+  const worktree = await setup();
+  const tools = `${worktree}-tools`;
+  cleanup.push(tools);
+  await mkdir(tools, {recursive: true});
+  const script = path.join(tools, 'run-tests.sh');
+  const exitFile = path.join(tools, 'exit-code');
+  const marker = path.join(tools, 'ran');
+  await writeFile(
+    script,
+    [
+      '#!/bin/sh',
+      `touch "${marker}"`,
+      'echo "args: $*"',
+      'echo "slot: $FACTORY_RUN_SLOT"',
+      'echo "run: $FACTORY_RUN_ID"',
+      'echo "extra: $EXTRA"',
+      `exit "$(cat "${exitFile}")"`,
+      '',
+    ].join('\n'),
+  );
+  await chmod(script, 0o755);
+  await writeFile(exitFile, '0\n');
+  return {worktree, script, exitFile, marker};
+}
+
+function testRequest(
+  tools: TestTools,
+  opts: {
+    checks?: StaticCheck[];
+    include?: string[];
+    spec?: Partial<TestSpec>;
+    suites?: string[];
+    agentSuites?: {suite: string; file: string}[];
+  } = {},
+): StaticCheckRequest {
+  return {
+    ...request(tools.worktree, opts.checks ?? [], opts.include),
+    tests: {
+      spec: {
+        command: `"${tools.script}" {suites}`,
+        suitePattern: '[a-z_./]+',
+        join: ' ',
+        ...opts.spec,
+      },
+      suites: opts.suites ?? ['suite_a'],
+      agentSuites: opts.agentSuites ?? [],
+      runId: '20261204T182457-B95C82',
+    },
+  };
+}
+
+void test('runs the tests after the checks pass and reports a tests outcome', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      checks: [{name: 'ok', command: 'true'}],
+      suites: ['suite_a', 'suite_b'],
+    }),
+  );
+  assert.equal(response.passed, true);
+  assert.deepEqual(
+    response.outcomes.map(o => o.name),
+    ['ok', 'tests'],
+  );
+  const tests = response.outcomes[1];
+  assert.equal(tests.command, `"${tools.script}" suite_a suite_b`);
+  assert.equal(tests.exitCode, 0);
+  assert.match(tests.outputTail, /^args: suite_a suite_b$/m);
+});
+
+void test('a failing static check skips the tests', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {checks: [{name: 'bad', command: 'exit 1'}]}),
+  );
+  assert.equal(response.passed, false);
+  assert.deepEqual(
+    response.outcomes.map(o => o.name),
+    ['bad'],
+  );
+  assert.equal(existsSync(tools.marker), false);
+});
+
+void test('an out-of-scope change skips the tests', async () => {
+  const tools = await testSetup();
+  await writeFile(path.join(tools.worktree, 'README.md'), '# Changed\n');
+  const response = await runStaticCheck(
+    testRequest(tools, {include: ['src/**']}),
+  );
+  assert.equal(response.passed, false);
+  assert.deepEqual(
+    response.outcomes.map(o => o.name),
+    ['scope'],
+  );
+  assert.equal(existsSync(tools.marker), false);
+});
+
+void test('a failing test command fails the step with its output', async () => {
+  const tools = await testSetup();
+  await writeFile(tools.exitFile, '1\n');
+  const response = await runStaticCheck(testRequest(tools));
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.exitCode, 1);
+  assert.match(tests.outputTail, /^args: suite_a$/m);
+});
+
+void test('gates agent suites whose file changed in scope, de-duplicated', async () => {
+  const tools = await testSetup();
+  await writeFile(path.join(tools.worktree, 'src/a.test.ts'), 'test\n');
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      include: ['src/**'],
+      agentSuites: [
+        {suite: 'agent_new', file: 'src/a.test.ts'},
+        {suite: 'suite_a', file: 'src/a.test.ts'},
+        {suite: 'agent_new', file: 'src/a.test.ts'},
+      ],
+    }),
+  );
+  assert.equal(response.passed, true);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.command, `"${tools.script}" suite_a agent_new`);
+  assert.ok(tests.outputTail.startsWith('args: suite_a agent_new\n'));
+});
+
+void test('lists agent suites whose file is unchanged or out of scope as not gated', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      include: ['src/**'],
+      agentSuites: [
+        {suite: 'agent_unchanged', file: 'src/other.test.ts'},
+        {suite: 'agent_outside', file: 'README.md'},
+      ],
+    }),
+  );
+  assert.equal(response.passed, true);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.command, `"${tools.script}" suite_a`);
+  assert.deepEqual(tests.outputTail.split('\n').slice(0, 3), [
+    'Not gated: agent_unchanged (src/other.test.ts not changed in scope)',
+    'Not gated: agent_outside (README.md not changed in scope)',
+    'args: suite_a',
+  ]);
+});
+
+void test('an invalid suite fails the tests outcome without running it', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {suites: ['bad suite']}),
+  );
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.notEqual(tests.exitCode, 0);
+  assert.match(tests.outputTail, /contains characters outside/);
+  assert.equal(existsSync(tools.marker), false);
+});
+
+void test('runs no tests when no suite is gated', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      suites: [],
+      agentSuites: [{suite: 'agent_x', file: 'src/none.ts'}],
+    }),
+  );
+  assert.equal(response.passed, true);
+  assert.deepEqual(response.outcomes, []);
+  assert.equal(existsSync(tools.marker), false);
+});
+
+void test('a test command that changes the worktree fails the gate', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {command: `"${tools.script}" {suites} && touch left-behind.txt`},
+    }),
+  );
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.notEqual(tests.exitCode, 0);
+  assert.match(tests.outputTail, /Test command changed the worktree/);
+});
+
+void test('a test command that edits a changed file fails the gate', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {
+        command: `"${tools.script}" {suites} && echo more >> src/a.ts`,
+      },
+    }),
+  );
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.match(tests.outputTail, /Test command changed the worktree/);
+});
+
+void test('kills a test command at its timeout', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {command: 'sleep 5 # {suites}', timeoutMs: 1000},
+    }),
+  );
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.exitCode, 124);
+  assert.match(tests.outputTail, /timed out after 1000ms/);
+  assert.ok(tests.durationMs < 4000);
+});
+
+void test('the test command sees the run id, run slot and spec env', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {spec: {env: {EXTRA: 'extra-value'}}}),
+  );
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.match(tests.outputTail, /^run: 20261204T182457-B95C82$/m);
+  assert.match(tests.outputTail, /^slot: factory_20261204t182457_b95c82$/m);
+  assert.match(tests.outputTail, /^extra: extra-value$/m);
+});
+
+void test('testEnv adds the run id and slot to the check env', () => {
+  const ctx = {
+    worktreePath: '/w',
+    baseRef: 'main',
+    round: 3,
+    runId: '20261204T182457-B95C82',
+  };
+  const env = testEnv(ctx);
+  assert.equal(env.FACTORY_WORKTREE, '/w');
+  assert.equal(env.FACTORY_BASE_REF, 'main');
+  assert.equal(env.FACTORY_ROUND, '3');
+  assert.equal(env.FACTORY_RUN_ID, '20261204T182457-B95C82');
+  assert.equal(env.FACTORY_RUN_SLOT, 'factory_20261204t182457_b95c82');
+  assert.equal(env.FACTORY_CHANGED_FILES, undefined);
+  assert.equal(testEnv(ctx, '/list').FACTORY_CHANGED_FILES, '/list');
 });
