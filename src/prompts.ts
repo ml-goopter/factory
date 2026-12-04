@@ -29,6 +29,45 @@ export function implementationTestsPrompt(spec: TestSpec): string {
   );
 }
 
+export const DELEGATION_PROMPT =
+  'You can start factory-worker subagents with the Agent tool. Hand one an ' +
+  'independent, well-defined part of the task: work in separate files or ' +
+  'modules, or a broad read-only search. Tell it the files it may change. ' +
+  'Do small or tightly coupled work yourself. Never give two running ' +
+  'subagents overlapping files. Subagents cannot run tests. Never run ' +
+  'tests, with run_tests or any other command, in the same turn as you ' +
+  'start subagents or while any subagent is running. After the subagents ' +
+  "finish, check each subagent's changes, then run the tests once over " +
+  'the combined change before you report. You own the final JSON ' +
+  'response; a subagent never writes it.';
+
+export const WORKER_SYSTEM_PROMPT =
+  'You are a factory-worker subagent. You work in this git worktree on ' +
+  'one part of a task, inside the task scope the parent names, and you ' +
+  'do not touch files outside it. Never create, change or delete ' +
+  '.factory.json at the repository root. Never run git commit or git ' +
+  'push, and never create or change branches. You cannot run tests; the ' +
+  'main agent runs them after you finish. Say which test files you added ' +
+  'or changed. Finish with a short report of the files you changed.';
+
+function withCallerPrompt(text: string, callerPrompt?: string): string {
+  return callerPrompt === undefined ? text : `${text}\n\n${callerPrompt}`;
+}
+
+export function implementationAppend(opts: {
+  tests?: TestSpec;
+  callerPrompt?: string;
+}): string {
+  const parts = [IMPLEMENTATION_SYSTEM_PROMPT];
+  if (opts.tests) parts.push(implementationTestsPrompt(opts.tests));
+  parts.push(DELEGATION_PROMPT);
+  return withCallerPrompt(parts.join(' '), opts.callerPrompt);
+}
+
+export function workerPrompt(opts: {callerPrompt?: string}): string {
+  return withCallerPrompt(WORKER_SYSTEM_PROMPT, opts.callerPrompt);
+}
+
 function fencedJson(value: unknown): string {
   return '```json\n' + JSON.stringify(value, null, 2) + '\n```';
 }

@@ -6,7 +6,11 @@ import {z} from 'zod';
 
 import {AgentRunError, runStructuredAgent} from '../src/agent.js';
 import type {QueryFn} from '../src/agent.js';
-import {fakeQuery} from './helpers/fake-query.js';
+import {
+  fakeQuery,
+  toolResultMessage,
+  toolUseMessage,
+} from './helpers/fake-query.js';
 
 const schema = z.object({summary: z.string(), count: z.number()});
 
@@ -26,6 +30,7 @@ void test('returns the parsed structured output with session and cost', async ()
     response: {summary: 'done', count: 3},
     sessionId: 'sess-9',
     costUsd: 0.25,
+    subagents: 0,
   });
   assert.equal(queryFn.calls.length, 1);
   assert.equal(queryFn.calls[0].prompt, 'do it');
@@ -149,4 +154,80 @@ void test('no_result keeps a session id seen earlier in the stream', async () =>
     runStructuredAgent({prompt: 'p', schema, options: {}, queryFn}),
     {subtype: 'no_result', sessionId: 'sess-5', costUsd: 0},
   );
+});
+
+void test('counts started top-level tool_use blocks named Task the same as Agent', async () => {
+  const queryFn = fakeQuery(
+    () => ({structured_output: {summary: 'x', count: 1}}),
+    {
+      before: [
+        toolUseMessage(null, [
+          {id: 'a', name: 'Agent'},
+          {id: 'b', name: 'Task'},
+        ]),
+        toolUseMessage(null, [{id: 'c', name: 'Task'}]),
+        toolResultMessage(null, [{id: 'a'}, {id: 'b'}, {id: 'c'}]),
+      ],
+    },
+  );
+  const run = await runStructuredAgent({
+    prompt: 'p',
+    schema,
+    options: {},
+    queryFn,
+  });
+  assert.equal(run.subagents, 3);
+});
+
+void test('ignores other tools and tool uses inside a subagent', async () => {
+  const queryFn = fakeQuery(
+    () => ({structured_output: {summary: 'x', count: 1}}),
+    {
+      before: [
+        toolUseMessage(null, [
+          {id: 'r', name: 'Read'},
+          {id: 'b', name: 'Bash'},
+          {id: 's', name: 'Skill'},
+        ]),
+        toolResultMessage(null, [{id: 'r'}, {id: 'b'}, {id: 's'}]),
+        toolUseMessage(null, [{id: 'a', name: 'Agent'}]),
+        toolUseMessage('a', [
+          {id: 'n1', name: 'Agent'},
+          {id: 'n2', name: 'Task'},
+        ]),
+        toolResultMessage('a', [{id: 'n1'}, {id: 'n2'}]),
+        toolResultMessage(null, [{id: 'a'}]),
+      ],
+    },
+  );
+  const run = await runStructuredAgent({
+    prompt: 'p',
+    schema,
+    options: {},
+    queryFn,
+  });
+  assert.equal(run.subagents, 1);
+});
+
+void test('does not count a subagent call that was denied or has no result', async () => {
+  const queryFn = fakeQuery(
+    () => ({structured_output: {summary: 'x', count: 1}}),
+    {
+      before: [
+        toolUseMessage(null, [
+          {id: 'denied', name: 'Agent'},
+          {id: 'ok', name: 'Agent'},
+          {id: 'open', name: 'Task'},
+        ]),
+        toolResultMessage(null, [{id: 'denied', isError: true}, {id: 'ok'}]),
+      ],
+    },
+  );
+  const run = await runStructuredAgent({
+    prompt: 'p',
+    schema,
+    options: {},
+    queryFn,
+  });
+  assert.equal(run.subagents, 1);
 });
