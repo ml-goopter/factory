@@ -190,7 +190,8 @@ gate is skipped and the step has no `tests` outcome. Any non-zero exit,
 timeout or invalid suite fails the gate, which then goes back to the
 implementation agent in `failedChecks` like a failed static check (on the
 retry after review, the run goes to the decision like any failed check).
-The `tests` outcome, with the command as run, is in the step's outcomes,
+The `tests` outcome is in the step's outcomes, with the filled command (or
+the template, when a suite is invalid and nothing ran),
 and the reviewer sees it with the other check outcomes.
 
 A test command must not change the worktree. factory snapshots the
@@ -449,7 +450,8 @@ Errors come back as MCP tool errors with a plain message.
   lastTests?}`.
   `openFindings` lists the open blocking findings and `nits` is a count.
   `lastTests` is `{round, passed, durationMs}` from the latest check step
-  with a `tests` outcome (a round's retry before its first check), taken
+  with a `tests` outcome (within a round, the static retry's check is
+  preferred over the first check), taken
   from `response.json` when it exists, else `state.json`; it is absent
   when no gate has run.
   `status` is decided in this order:
