@@ -32,7 +32,7 @@ Read enough of the repo to fill the task (fill `tests.suites` after step 4, when
 - `acceptanceCriteria`: concrete statements a reviewer can check.
 - `scope.include`: the narrowest globs that cover the change (source and its tests). Add `scope.exclude` only if needed. Never include `.factory.json` on purpose; factory refuses any change to it anyway.
 - `tests.suites`: only when the profile (step 4) has `tests`. Pick the existing test suites the change touches, each a full match of the profile's `tests.suitePattern`, using only the characters `A-Za-z0-9_@./:=+-`, at most 200 characters each, and at most 20 suites. Leave `tests` out when none apply, or when the profile has no `tests` (factory refuses such a task with `Task has tests but the repo profile has no tests command`). A task never carries a test command; it comes only from the profile.
-- `limits`: `{}`, with `maxBudgetUsd` only if the user gives a budget. A run has no round limit: it goes on until it is approved, blocked, errors, or spends its budget. It also ends `blocked` when two check steps in a row fail the same checks with the same changes.
+- `limits`: `{}`, with `maxBudgetUsd` only if the user gives a budget. A run has no round limit: it goes on until it is approved, blocked, errors, or spends its budget. It also ends `blocked` when two check attempts in a row fail the same checks with the same changes.
 - Leave `models` out, so factory's defaults apply.
 
 The request has this shape:
@@ -78,7 +78,7 @@ Prefer direct tool invocations (for example `npx eslint .`, `npx tsc --noEmit`, 
 
 Show one block with:
 
-- the task fields: id, title, goal, acceptance criteria, scope, context, and the budget; when the user gave no budget, the line "No budget: the run has no upper bound on rounds or cost; it ends when approved, blocked, on error, or when two rounds in a row fail the same way." and, in the same block, an offer to set a budget;
+- the task fields: id, title, goal, acceptance criteria, scope, context, and the budget; when the user gave no budget, the line "No budget: the run has no upper bound on rounds or cost; it ends when approved, blocked, on error, or when two check attempts in a row fail the same checks with the same changes." and, in the same block, an offer to set a budget;
 - the repo and base ref;
 - the profile's `setup` commands, `checks` (name and command, and `fix` when there is one) and `tests` when it has one (`command`, `suitePattern`, and `item`, `join`, `timeoutMs` and `env` when set), always. Setup and the test command run outside the sandbox, and the agent gets `run_tests` whenever the profile has `tests`, with or without suites, so the user must see them every time. Mark the profile "(new)" or "(changed)" when you drafted it, with a line saying it will be saved to the `path` that `get_repo_profile` returned, uncommitted; otherwise mark it "(existing, unchanged)";
 - when the task has `tests.suites`: the suites, the test command with them filled in (each suite written as `item`, joined with `join`, in place of `{suites}`), and the line "The agent may add suites for test files it writes.";

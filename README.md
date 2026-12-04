@@ -20,10 +20,9 @@ Each round:
    findings go back to the implementation agent in the next round. Nits never
    go back; they are listed in the response.
 4. factory decides: approve, start the next round, or stop. A run that
-   makes no progress stops: when a check step fails with the same diff and
-   the same failing checks as the previous failed check step (the previous
-   round's, or the round's first check when this is the retry), the run
-   ends `blocked` with `error`
+   makes no progress stops: when two check attempts in a row fail the same
+   checks with the same changes (in practice a round's first check and its
+   static retry), the run ends `blocked` with `error`
    `No progress: the last two rounds failed the same checks with the same changes`.
 
 On approval factory commits the worktree to the branch `factory/<task.id>`.
