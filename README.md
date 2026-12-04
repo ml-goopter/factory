@@ -831,12 +831,13 @@ check that needs the network), or a task that cannot be done inside its
 scope. The run is done and cannot be resumed: fix the cause, clean up, and
 start a new run.
 
-**Stale Odoo test stacks.** The Odoo runner starts a Docker stack per run,
-named by `FACTORY_RUN_SLOT`. factory gives a stopping test command 30
-seconds before SIGKILL, but a run killed outright or a crashed machine can
-leave the stack up, and factory never removes it. Find it by the slot name
-(for example `docker ps --filter name=<slot>`) and stop it with the
-runner's own teardown.
+**Stale Odoo test stacks.** goopter_odoo_docker's `run-worktree-tests.sh`
+removes a leftover `goopter-test-factory_*` stack, running or stopped,
+before the next run on that slot (with
+[PR #50](https://github.com/goopterbiz/goopter_odoo_docker/pull/50), not
+yet merged). factory gives test commands 30 seconds after SIGTERM, so the
+runner's own cleanup runs on timeout or cancel. To clean up by hand:
+`docker compose -p goopter-test-<FACTORY_RUN_SLOT> down -v`.
 
 **The worktree guards fire on every run.** A check writes a file git does
 not ignore; gitignore it.
