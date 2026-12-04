@@ -13,7 +13,7 @@
     "lint": "gts lint",
     "fix": "gts fix",
     "clean": "gts clean",
-    "test": "tsc && node --test 'build/test/**/*.test.js'",
+    "test": "tsc && node --test --test-timeout=60000 'build/test/**/*.test.js'",
     "check": "npm run typecheck && npm run lint && npm test"
   },
   "license": "UNLICENSED",

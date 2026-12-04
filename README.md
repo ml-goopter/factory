@@ -292,8 +292,10 @@ until it is approved, blocked, errors, or spends `maxBudgetUsd`. Without
 `maxBudgetUsd` it stops only at approval, blocked (including the
 no-progress stop above) or error. Older runs
 may show the outcome `max_rounds` from the round cap factory used to
-have; requests that still send `limits.maxRounds` are accepted and the
-value is ignored. `maxBudgetUsd` and `models` are optional;
+have. factory itself (the CLI, and the MCP server once a request reaches
+it) accepts `limits.maxRounds` and ignores it, but the published
+`start_pipeline` schema no longer lists it, so a strict client that
+validates against that schema refuses a request that still sends it. `maxBudgetUsd` and `models` are optional;
 the models above are the defaults. The branch `factory/<task.id>` must not
 exist yet in the repo.
 
