@@ -29,7 +29,7 @@ import {loadState} from '../src/run-store.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
-import {makeTempRepo} from './helpers/temp-repo.js';
+import {addLinkedWorktree, makeTempRepo} from './helpers/temp-repo.js';
 
 const cleanup: string[] = [];
 
@@ -954,4 +954,35 @@ void test('check commands see the base commit as FACTORY_BASE_REF', async () => 
   });
   assert.equal(response.outcome, 'approved');
   assert.equal(await readFile(seen, 'utf8'), original);
+});
+
+void test('a repo.path that is a factory worktree ends with an error before setup runs', async () => {
+  const {repo, home} = await setup();
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'factory-outside-'));
+  cleanup.push(outside);
+  const marker = path.join(outside, 'marker');
+  const worktree = await addLinkedWorktree(
+    repo,
+    path.join(home, 'work', '20261203T120000-abc123'),
+    'factory/earlier',
+    {
+      '.factory.json': JSON.stringify({
+        setup: [`touch '${marker}'`],
+        checks: [],
+      }),
+    },
+  );
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), repo: {path: worktree, baseRef: 'main'}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    `repo.path is a factory worktree; use the main checkout (${await realpath(repo)})`,
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(marker), false);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
 });

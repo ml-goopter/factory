@@ -25,3 +25,19 @@ export async function makeTempRepo(
   await run('git', ['commit', '-m', 'Initial commit'], {cwd: dir});
   return dir;
 }
+
+export async function addLinkedWorktree(
+  repo: string,
+  worktreePath: string,
+  branch: string,
+  files: Record<string, string> = {},
+): Promise<string> {
+  await mkdir(path.dirname(worktreePath), {recursive: true});
+  await run('git', ['worktree', 'add', '-b', branch, worktreePath, 'main'], {
+    cwd: repo,
+  });
+  for (const [file, content] of Object.entries(files)) {
+    await writeFile(path.join(worktreePath, file), content);
+  }
+  return worktreePath;
+}

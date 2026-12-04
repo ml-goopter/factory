@@ -17,10 +17,10 @@ import {
   PROFILE_FILE,
   profilePath,
   readRepoProfile,
-  requireRepoRoot,
+  requireUsableRepoRoot,
   resolveChecks,
 } from '../src/repo-profiles.js';
-import {makeTempRepo} from './helpers/temp-repo.js';
+import {addLinkedWorktree, makeTempRepo} from './helpers/temp-repo.js';
 
 const cleanup: string[] = [];
 
@@ -127,33 +127,39 @@ void test('resolveChecks returns [] for an empty profile', () => {
   assert.deepEqual(resolveChecks({...baseTask, checks: []}, {checks: []}), []);
 });
 
-void test('requireRepoRoot accepts the root and a symlink to it', async () => {
+void test('requireUsableRepoRoot accepts the root and a symlink to it', async () => {
   const repo = await makeTempRepo({'README.md': '# Readme\n'});
   cleanup.push(repo);
   const root = await realpath(repo);
-  assert.equal(await requireRepoRoot(repo), root);
+  assert.equal(await requireUsableRepoRoot(repo, await tempDir()), root);
   const links = await tempDir();
   const link = path.join(links, 'link');
   await symlink(repo, link);
-  assert.equal(await requireRepoRoot(link), root);
+  assert.equal(await requireUsableRepoRoot(link, await tempDir()), root);
 });
 
-void test('requireRepoRoot returns the real root for <symlink>/..', async () => {
+void test('requireUsableRepoRoot returns the real root for <symlink>/..', async () => {
   const repo = await makeTempRepo({'child/keep.txt': 'x\n'});
   cleanup.push(repo);
   const links = await tempDir();
   const link = path.join(links, 'link');
   await symlink(path.join(repo, 'child'), link);
-  assert.equal(await requireRepoRoot(`${link}/..`), await realpath(repo));
+  assert.equal(
+    await requireUsableRepoRoot(`${link}/..`, await tempDir()),
+    await realpath(repo),
+  );
 });
 
-void test('requireRepoRoot names a missing path', async () => {
+void test('requireUsableRepoRoot names a missing path', async () => {
   const missing = path.join(await tempDir(), 'missing');
-  await assert.rejects(requireRepoRoot(missing), (error: Error) => {
-    assert.match(error.message, /ENOENT/);
-    assert.ok(error.message.includes(missing));
-    return true;
-  });
+  await assert.rejects(
+    requireUsableRepoRoot(missing, await tempDir()),
+    (error: Error) => {
+      assert.match(error.message, /ENOENT/);
+      assert.ok(error.message.includes(missing));
+      return true;
+    },
+  );
 });
 
 void test('readRepoProfile reports missing, valid and invalid files', async () => {
@@ -173,20 +179,112 @@ void test('readRepoProfile reports missing, valid and invalid files', async () =
   assert.ok(bad.error?.startsWith(`Invalid repo profile ${file}: `));
 });
 
-void test('requireRepoRoot refuses a subfolder', async () => {
+void test('requireUsableRepoRoot refuses a subfolder', async () => {
   const repo = await makeTempRepo({'sub/file.txt': 'x\n'});
   cleanup.push(repo);
   const root = await realpath(repo);
-  await assert.rejects(requireRepoRoot(path.join(repo, 'sub')), {
-    message: `repo.path must be the repository root (${root})`,
-  });
+  await assert.rejects(
+    requireUsableRepoRoot(path.join(repo, 'sub'), await tempDir()),
+    {
+      message: `repo.path must be the repository root (${root})`,
+    },
+  );
 });
 
-void test('requireRepoRoot throws the git error for a non-repo path', async () => {
+void test('requireUsableRepoRoot throws the git error for a non-repo path', async () => {
   const dir = await tempDir();
   await mkdir(path.join(dir, 'plain'));
   await assert.rejects(
-    requireRepoRoot(path.join(dir, 'plain')),
+    requireUsableRepoRoot(path.join(dir, 'plain'), await tempDir()),
     /git rev-parse --show-toplevel failed/,
+  );
+});
+
+async function factoryWorktree(): Promise<{
+  repo: string;
+  home: string;
+  worktree: string;
+}> {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  const home = await tempDir();
+  const worktree = await addLinkedWorktree(
+    repo,
+    path.join(home, 'work', '20261203T120000-abc123'),
+    'factory/t1',
+    {[PROFILE_FILE]: JSON.stringify({setup: ['touch pwn'], checks: []})},
+  );
+  return {repo, home, worktree};
+}
+
+void test('requireUsableRepoRoot refuses a factory worktree and names the main checkout', async () => {
+  const {repo, home, worktree} = await factoryWorktree();
+  const message = `repo.path is a factory worktree; use the main checkout (${await realpath(repo)})`;
+  await assert.rejects(requireUsableRepoRoot(worktree, home), {message});
+  await mkdir(path.join(worktree, 'sub'));
+  await assert.rejects(
+    requireUsableRepoRoot(path.join(worktree, 'sub'), home),
+    {message},
+  );
+});
+
+void test('requireUsableRepoRoot refuses a factory worktree reached through a symlinked home', async () => {
+  const {repo, home, worktree} = await factoryWorktree();
+  const links = await tempDir();
+  const linkedHome = path.join(links, 'home');
+  await symlink(home, linkedHome);
+  const message = `repo.path is a factory worktree; use the main checkout (${await realpath(repo)})`;
+  await assert.rejects(requireUsableRepoRoot(worktree, linkedHome), {message});
+  await assert.rejects(
+    requireUsableRepoRoot(
+      path.join(linkedHome, 'work', path.basename(worktree)),
+      home,
+    ),
+    {message},
+  );
+});
+
+void test('requireUsableRepoRoot refuses the factory work dir itself when it is a repo', async () => {
+  const home = await tempDir();
+  const work = path.join(home, 'work');
+  await mkdir(work);
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  await rm(work, {recursive: true});
+  await symlink(repo, work);
+  await assert.rejects(requireUsableRepoRoot(work, home), (error: Error) => {
+    assert.match(
+      error.message,
+      /^repo\.path is a factory worktree; use the main checkout/,
+    );
+    return true;
+  });
+});
+
+void test('requireUsableRepoRoot accepts a linked worktree outside the factory work dir', async () => {
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  const home = await tempDir();
+  const outside = await tempDir();
+  const worktree = await addLinkedWorktree(
+    repo,
+    path.join(outside, 'mine'),
+    'mine',
+  );
+  assert.equal(
+    await requireUsableRepoRoot(worktree, home),
+    await realpath(worktree),
+  );
+});
+
+void test('requireUsableRepoRoot accepts a sibling whose name starts with work', async () => {
+  const home = await tempDir();
+  const repo = await makeTempRepo({'README.md': '# Readme\n'});
+  cleanup.push(repo);
+  const sibling = path.join(home, 'workshop');
+  await symlink(repo, sibling);
+  assert.equal(
+    await requireUsableRepoRoot(sibling, home),
+    await realpath(repo),
   );
 });

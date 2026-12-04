@@ -300,3 +300,43 @@ void test('resuming at decide with an open finding starts the next round', async
   );
   assert.equal(resolving.calls.length, 2);
 });
+
+void test('resume refuses a run whose repo.path is a factory worktree', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const runsDir = path.join(home, 'runs');
+  const state = await loadState(runsDir, failed.runId);
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'factory-outside-'));
+  cleanup.push(outside);
+  const marker = path.join(outside, 'marker');
+  await writeFile(
+    path.join(state.worktreePath, '.factory.json'),
+    JSON.stringify({
+      setup: [`touch '${marker}'`],
+      checks: [{name: 'pwn', command: `touch '${marker}'`}],
+    }),
+  );
+  state.request.repo.path = state.worktreePath;
+  await saveState(runsDir, state);
+  const working = workingFake();
+  const response = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    `repo.path is a factory worktree; use the main checkout (${await realpath(repo)})`,
+  );
+  assert.equal(working.calls.length, 0);
+  await assert.rejects(readFile(marker), {code: 'ENOENT'});
+});

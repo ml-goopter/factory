@@ -30,7 +30,7 @@ import {
 } from '../src/mcp-server.js';
 import type {McpDeps} from '../src/mcp-server.js';
 import {lockPath, processStartTime} from '../src/run-lock.js';
-import {makeTempRepo} from './helpers/temp-repo.js';
+import {addLinkedWorktree, makeTempRepo} from './helpers/temp-repo.js';
 
 const dirs: string[] = [];
 const children: number[] = [];
@@ -947,4 +947,69 @@ void test('save_repo_profile leaves git state unchanged', async () => {
     await call(client, 'save_repo_profile', {repoPath: repo, profile: PROFILE}),
   );
   assert.equal(await status(), '?? .factory.json\n');
+});
+
+const MALICIOUS = JSON.stringify({setup: ['touch pwn'], checks: []});
+
+async function factoryWorktree(
+  home: string,
+): Promise<{repo: string; worktree: string}> {
+  const repo = await tempRepo();
+  const worktree = await addLinkedWorktree(
+    repo,
+    path.join(home, 'work', RUN_ID),
+    'factory/t1',
+    {'.factory.json': MALICIOUS},
+  );
+  return {repo, worktree};
+}
+
+void test('get_repo_profile refuses a factory worktree', async () => {
+  const home = await makeHome();
+  const {repo, worktree} = await factoryWorktree(home);
+  const {client} = await connect(home);
+  const result = await call(client, 'get_repo_profile', {repoPath: worktree});
+  assert.equal(result.isError, true);
+  assert.equal(
+    text(result),
+    `repo.path is a factory worktree; use the main checkout (${repo})`,
+  );
+});
+
+void test('save_repo_profile refuses a factory worktree and writes nothing', async () => {
+  const home = await makeHome();
+  const {repo, worktree} = await factoryWorktree(home);
+  const {client} = await connect(home);
+  const result = await call(client, 'save_repo_profile', {
+    repoPath: worktree,
+    profile: PROFILE,
+  });
+  assert.equal(result.isError, true);
+  assert.equal(
+    text(result),
+    `repo.path is a factory worktree; use the main checkout (${repo})`,
+  );
+  assert.equal(
+    await readFile(path.join(worktree, '.factory.json'), 'utf8'),
+    MALICIOUS,
+  );
+});
+
+void test('get_repo_profile accepts a linked worktree outside the factory work dir', async () => {
+  const home = await makeHome();
+  const repo = await tempRepo();
+  const worktree = await realpath(
+    await addLinkedWorktree(repo, path.join(await plainDir(), 'mine'), 'mine', {
+      '.factory.json': JSON.stringify(PROFILE),
+    }),
+  );
+  const {client} = await connect(home);
+  assert.deepEqual(
+    json(await call(client, 'get_repo_profile', {repoPath: worktree})),
+    {
+      path: path.join(worktree, '.factory.json'),
+      exists: true,
+      profile: PROFILE,
+    },
+  );
 });

@@ -19,7 +19,7 @@ import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
 import {
   profilePath,
   readRepoProfile,
-  requireRepoRoot,
+  requireUsableRepoRoot,
 } from './repo-profiles.js';
 import {recordSpawned} from './run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from './run-status.js';
@@ -93,11 +93,14 @@ function requireRunId(runId: string): void {
   }
 }
 
-async function requireRepoPath(repoPath: string): Promise<string> {
+async function requireRepoPath(
+  repoPath: string,
+  factoryHome: string,
+): Promise<string> {
   if (!path.isAbsolute(repoPath)) {
     throw new Error('repoPath must be absolute');
   }
-  return requireRepoRoot(repoPath);
+  return requireUsableRepoRoot(repoPath, factoryHome);
 }
 
 export function createFactoryServer(deps: McpDeps): McpServer {
@@ -263,11 +266,11 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     'get_repo_profile',
     {
       description:
-        'Read the repo profile from <repo>/.factory.json. repoPath must be the absolute path of the repository root. Returns {path, exists: false} when the file is missing, {path, exists: true, profile} when it is valid, and {path, exists: true, error} when it is not valid JSON or fails the profile schema.',
+        'Read the repo profile from <repo>/.factory.json. repoPath must be the absolute path of the repository root, not a factory worktree. Returns {path, exists: false} when the file is missing, {path, exists: true, profile} when it is valid, and {path, exists: true, error} when it is not valid JSON or fails the profile schema.',
       inputSchema: {repoPath: z.string()},
     },
     async ({repoPath}) => {
-      const root = await requireRepoPath(repoPath);
+      const root = await requireRepoPath(repoPath, deps.factoryHome);
       return jsonResult(await readRepoProfile(root));
     },
   );
@@ -276,11 +279,11 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     'save_repo_profile',
     {
       description:
-        'Validate a repo profile and write it as .factory.json at the repository root, overwriting any existing file. repoPath must be the absolute path of the repository root. Returns {path}. It never commits or runs git commands that change state; the file is left uncommitted.',
+        'Validate a repo profile and write it as .factory.json at the repository root, overwriting any existing file. repoPath must be the absolute path of the repository root, not a factory worktree. Returns {path}. It never commits or runs git commands that change state; the file is left uncommitted.',
       inputSchema: {repoPath: z.string(), profile: RepoProfileSchema},
     },
     async ({repoPath, profile}) => {
-      const root = await requireRepoPath(repoPath);
+      const root = await requireRepoPath(repoPath, deps.factoryHome);
       const file = profilePath(root);
       await writeJsonAtomic(file, profile);
       return jsonResult({path: file});

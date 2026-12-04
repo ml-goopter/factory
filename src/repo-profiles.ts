@@ -7,7 +7,7 @@ import {
   StaticCheck,
   Task,
 } from './contracts.js';
-import {repoRoot} from './git.js';
+import {git, repoRoot} from './git.js';
 
 export const PROFILE_FILE = '.factory.json';
 
@@ -80,9 +80,47 @@ export async function loadRepoProfile(root: string): Promise<RepoProfile> {
   return read.profile;
 }
 
-export async function requireRepoRoot(repoPath: string): Promise<string> {
+async function realOrResolved(target: string): Promise<string> {
+  try {
+    return await realpath(target);
+  } catch {
+    return path.resolve(target);
+  }
+}
+
+function isWithin(child: string, parent: string): boolean {
+  const relative = path.relative(parent, child);
+  return (
+    relative === '' ||
+    (relative !== '..' &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative))
+  );
+}
+
+async function mainCheckout(dir: string): Promise<string | undefined> {
+  try {
+    const common = (await git(dir, ['rev-parse', '--git-common-dir'])).trim();
+    return await realpath(path.dirname(path.resolve(dir, common)));
+  } catch {
+    return undefined;
+  }
+}
+
+export async function requireUsableRepoRoot(
+  repoPath: string,
+  factoryHome: string,
+): Promise<string> {
   const real = await realpath(repoPath);
   const toplevel = await realpath(await repoRoot(repoPath));
+  const work = await realOrResolved(path.join(factoryHome, 'work'));
+  if (isWithin(toplevel, work) || isWithin(real, work)) {
+    const main = await mainCheckout(toplevel);
+    const hint = main === undefined ? '' : ` (${main})`;
+    throw new Error(
+      `repo.path is a factory worktree; use the main checkout${hint}`,
+    );
+  }
   if (real !== toplevel) {
     throw new Error(`repo.path must be the repository root (${toplevel})`);
   }
