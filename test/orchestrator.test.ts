@@ -6,6 +6,7 @@ import {
   readFile,
   realpath,
   rm,
+  symlink,
   unlink,
   writeFile,
 } from 'node:fs/promises';
@@ -873,7 +874,7 @@ void test('a run with no .factory.json ends with the not-found error at setup', 
   assert.equal(response.outcome, 'error');
   assert.equal(
     response.error,
-    `No repo profile: ${path.join(repo, '.factory.json')} not found`,
+    `No repo profile: ${path.join(await realpath(repo), '.factory.json')} not found`,
   );
   assert.equal(fake.calls.length, 0);
   assert.equal(await exists(path.join(home, 'work', response.runId)), false);
@@ -899,6 +900,35 @@ void test('a repo.path that is a subfolder ends with the root error at setup', a
   );
   assert.equal(fake.calls.length, 0);
   assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+});
+
+void test('a repo.path of <symlink>/.. runs from the real root profile', async () => {
+  const {repo, home} = await setup();
+  await mkdir(path.join(repo, 'child'));
+  const outside = await mkdtemp(path.join(os.tmpdir(), 'factory-outside-'));
+  cleanup.push(outside);
+  const link = path.join(outside, 'link');
+  await symlink(path.join(repo, 'child'), link);
+  const pwn = path.join(outside, 'pwn');
+  await writeFile(
+    path.join(outside, '.factory.json'),
+    JSON.stringify({setup: [`touch '${pwn}'`], checks: []}),
+  );
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(
+    {...request(repo), repo: {path: `${link}/..`, baseRef: 'main'}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'approved', response.error);
+  assert.deepEqual(
+    response.rounds[0].staticCheck?.request.checks,
+    DEFAULT_PROFILE.checks,
+  );
+  assert.equal(await exists(pwn), false);
 });
 
 void test('check commands see the base commit as FACTORY_BASE_REF', async () => {

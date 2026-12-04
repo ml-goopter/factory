@@ -29,14 +29,21 @@ export function parseRepoProfile(value: unknown): {
   return {error};
 }
 
-export async function loadRepoProfile(repoPath: string): Promise<RepoProfile> {
-  const file = profilePath(repoPath);
+export interface RepoProfileRead {
+  path: string;
+  exists: boolean;
+  profile?: RepoProfile;
+  error?: string;
+}
+
+export async function readRepoProfile(root: string): Promise<RepoProfileRead> {
+  const file = profilePath(root);
   let raw: string;
   try {
     raw = await readFile(file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      throw new Error(`No repo profile: ${file} not found`);
+      return {path: file, exists: false};
     }
     throw error;
   }
@@ -45,20 +52,41 @@ export async function loadRepoProfile(repoPath: string): Promise<RepoProfile> {
     value = JSON.parse(raw);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`Invalid repo profile ${file}: ${message}`);
+    return {
+      path: file,
+      exists: true,
+      error: `Invalid repo profile ${file}: ${message}`,
+    };
   }
   const {profile, error} = parseRepoProfile(value);
   if (!profile) {
-    throw new Error(`Invalid repo profile ${file}: ${error}`);
+    return {
+      path: file,
+      exists: true,
+      error: `Invalid repo profile ${file}: ${error}`,
+    };
   }
-  return profile;
+  return {path: file, exists: true, profile};
 }
 
-export async function requireRepoRoot(repoPath: string): Promise<void> {
+export async function loadRepoProfile(root: string): Promise<RepoProfile> {
+  const read = await readRepoProfile(root);
+  if (!read.exists) {
+    throw new Error(`No repo profile: ${read.path} not found`);
+  }
+  if (!read.profile) {
+    throw new Error(read.error);
+  }
+  return read.profile;
+}
+
+export async function requireRepoRoot(repoPath: string): Promise<string> {
+  const real = await realpath(repoPath);
   const toplevel = await realpath(await repoRoot(repoPath));
-  if ((await realpath(repoPath)) !== toplevel) {
+  if (real !== toplevel) {
     throw new Error(`repo.path must be the repository root (${toplevel})`);
   }
+  return toplevel;
 }
 
 export function resolveChecks(task: Task, profile: RepoProfile): StaticCheck[] {

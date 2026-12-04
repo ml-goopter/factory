@@ -47,19 +47,14 @@ function messageOf(error: unknown): string {
 async function prepare(state: RunState): Promise<string | undefined> {
   const {task, repo} = state.request;
   try {
-    await requireRepoRoot(repo.path);
-    const profile = await loadRepoProfile(repo.path);
-    state.baseCommit = await resolveCommit(repo.path, repo.baseRef);
+    const root = await requireRepoRoot(repo.path);
+    const profile = await loadRepoProfile(root);
+    state.baseCommit = await resolveCommit(root, repo.baseRef);
     const branch = branchName(task);
-    if (await branchExists(repo.path, branch)) {
+    if (await branchExists(root, branch)) {
       return `Branch ${branch} already exists. Remove its worktree (git -C ${repo.path} worktree remove --force <path>), then delete the branch (git -C ${repo.path} branch -D ${branch}), or use a new task id.`;
     }
-    await createWorktree(
-      path.resolve(repo.path),
-      state.baseCommit,
-      branch,
-      state.worktreePath,
-    );
+    await createWorktree(root, state.baseCommit, branch, state.worktreePath);
     const outcomes = await runSetup(state.worktreePath, profile.setup ?? []);
     const failed = outcomes.find(outcome => outcome.exitCode !== 0);
     if (failed) {
@@ -156,8 +151,8 @@ export async function continueRun(
   let ending: Ending | undefined;
   try {
     const {task, repo} = state.request;
-    await requireRepoRoot(repo.path);
-    const profile = await loadRepoProfile(repo.path);
+    const root = await requireRepoRoot(repo.path);
+    const profile = await loadRepoProfile(root);
     ctx.checks = resolveChecks(task, profile);
     while (!ending) {
       ending = await advance(ctx);

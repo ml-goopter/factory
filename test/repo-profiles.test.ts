@@ -16,6 +16,7 @@ import {
   loadRepoProfile,
   PROFILE_FILE,
   profilePath,
+  readRepoProfile,
   requireRepoRoot,
   resolveChecks,
 } from '../src/repo-profiles.js';
@@ -129,11 +130,47 @@ void test('resolveChecks returns [] for an empty profile', () => {
 void test('requireRepoRoot accepts the root and a symlink to it', async () => {
   const repo = await makeTempRepo({'README.md': '# Readme\n'});
   cleanup.push(repo);
-  await requireRepoRoot(repo);
+  const root = await realpath(repo);
+  assert.equal(await requireRepoRoot(repo), root);
   const links = await tempDir();
   const link = path.join(links, 'link');
   await symlink(repo, link);
-  await requireRepoRoot(link);
+  assert.equal(await requireRepoRoot(link), root);
+});
+
+void test('requireRepoRoot returns the real root for <symlink>/..', async () => {
+  const repo = await makeTempRepo({'child/keep.txt': 'x\n'});
+  cleanup.push(repo);
+  const links = await tempDir();
+  const link = path.join(links, 'link');
+  await symlink(path.join(repo, 'child'), link);
+  assert.equal(await requireRepoRoot(`${link}/..`), await realpath(repo));
+});
+
+void test('requireRepoRoot names a missing path', async () => {
+  const missing = path.join(await tempDir(), 'missing');
+  await assert.rejects(requireRepoRoot(missing), (error: Error) => {
+    assert.match(error.message, /ENOENT/);
+    assert.ok(error.message.includes(missing));
+    return true;
+  });
+});
+
+void test('readRepoProfile reports missing, valid and invalid files', async () => {
+  const dir = await tempDir();
+  const file = profilePath(dir);
+  assert.deepEqual(await readRepoProfile(dir), {path: file, exists: false});
+  await writeFile(file, JSON.stringify(sample));
+  assert.deepEqual(await readRepoProfile(dir), {
+    path: file,
+    exists: true,
+    profile: sample,
+  });
+  await writeFile(file, '{bad');
+  const bad = await readRepoProfile(dir);
+  assert.equal(bad.exists, true);
+  assert.equal(bad.profile, undefined);
+  assert.ok(bad.error?.startsWith(`Invalid repo profile ${file}: `));
 });
 
 void test('requireRepoRoot refuses a subfolder', async () => {
