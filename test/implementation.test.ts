@@ -305,10 +305,12 @@ void test('the agent env passes process.env through and sets the subagent switch
   assert.equal(env.CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS, '1');
   assert.equal(env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
   assert.equal(env.CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS, '3');
+  assert.equal(env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, '1');
   assert.deepEqual(RUN_ENV, {
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1',
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
     CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: '3',
+    CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
   });
   assert.ok(Object.isFrozen(RUN_ENV));
 });

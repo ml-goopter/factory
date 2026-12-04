@@ -79,11 +79,12 @@ example below does) keeps that code in the container. This risk is
 accepted, not guarded.
 
 A caller skill (see [Caller prompt and skills](#caller-prompt-and-skills))
-runs with its own frontmatter: `allowed-tools` and `context: fork` in its
-SKILL.md are honoured, within the implementation agent's sandbox. Scripts a
-skill ships run in that sandbox too, so they cannot write outside the
-worktree (plus the sandbox's default write set). This risk is accepted, not
-guarded.
+may not set `allowed-tools`, `context`, `agent` or `hooks` in its SKILL.md
+frontmatter: factory refuses such a skill before the run starts, because
+those keys could approve `Edit` or `Write` outside the worktree, run hooks,
+or start forked subagents. Scripts a skill ships run through Bash in the
+implementation agent's sandbox, which keeps their writes to the worktree
+plus the sandbox's default write set. This risk is accepted, not guarded.
 
 ## Subagents
 
@@ -110,7 +111,8 @@ else:
   so a run alongside a subagent would undo that subagent's edits.
 - No built-in agent types (`general-purpose`, `Explore`, `Plan` and the
   rest are turned off), no forks (`Agent(fork)` is disallowed), no nesting
-  (a `factory-worker` has no `Agent` tool), foreground only (background
+  (a `factory-worker` has no `Agent` tool and the spawn depth is capped
+  at 1), foreground only (background
   tasks are turned off, so the call's result never arrives while a subagent
   is still editing), and at most 3 subagents at once.
 - Subagents edit the same worktree, in the same sandbox, with the same
@@ -384,7 +386,8 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   `<name>` is lowercase letters, digits and hyphens, not starting with a
   hyphen, at most 64 characters, and the SKILL.md frontmatter `name` must
   equal it. A leading byte order mark in SKILL.md is ignored, and an empty
-  `name:` counts as missing. Hidden entries (names starting with `.`) and
+  `name:` counts as missing. The frontmatter may not set `allowed-tools`,
+  `context`, `agent` or `hooks`. Hidden entries (names starting with `.`) and
   files directly in the skills folder are ignored; every other subfolder
   must be a valid skill. Each skill folder is copied whole, hidden files
   included, and the agent can read every copied file. A plugin root (a
@@ -425,6 +428,8 @@ given, `<name>` the skill folder):
 - `implementation.skillsDir: <name> has no SKILL.md`
 - `implementation.skillsDir: <name>/SKILL.md frontmatter name is <found>, expected <name>`
   (`<found>` is `missing` when the frontmatter has no `name` or an empty one)
+- `implementation.skillsDir: <name>/SKILL.md sets <key>, which factory does not allow`
+  (`<key>` is `allowed-tools`, `context`, `agent` or `hooks`, quoted or not)
 - `implementation.skillsDir: <name> links outside its folder: <entry>`
   (`<entry>` is the link's path relative to the skill folder)
 - `implementation.skillsDir is larger than 10485760 bytes`

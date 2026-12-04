@@ -253,6 +253,20 @@ void test('a SKILL.md with a byte order mark is accepted', async () => {
   assert.deepEqual(loaded?.plugin?.skills, ['caller:bom', 'caller:greet']);
 });
 
+void test('a skill with only name and description passes, and body text naming the keys is fine', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(
+    skillsDir,
+    'plain',
+    '---\nname: plain\ndescription: Mentions hooks\n---\n\nhooks: not frontmatter\nagent: body\n',
+  );
+  const request = requestWith({skillsDir});
+  await validateCallerFiles(request);
+  await copyCallerFiles(request, runPath);
+  const loaded = await loadCallerFiles(request, runPath);
+  assert.deepEqual(loaded?.plugin?.skills, ['caller:greet', 'caller:plain']);
+});
+
 void test('a skill linked to the run folder is refused without leftovers', async () => {
   const {skillsDir, runPath} = await fixture();
   await writeFile(path.join(runPath, 'SKILL.md'), skillText('run-link'));
@@ -548,6 +562,71 @@ const refusals: Refusal[] = [
       return {
         implementation: {systemPromptFile: promptFile, skillsDir},
         message: 'implementation.skillsDir is larger than 10485760 bytes',
+      };
+    },
+  },
+  ...(['allowed-tools', 'context', 'agent', 'hooks'] as const).map(key => ({
+    name: `a skill that sets ${key}`,
+    setup: async ({
+      promptFile,
+      skillsDir,
+    }: {
+      promptFile: string;
+      skillsDir: string;
+    }) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        `---\nname: wide\ndescription: x\n${key}: value\n---\n\nbody\n`,
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message: `implementation.skillsDir: wide/SKILL.md sets ${key}, which factory does not allow`,
+      };
+    },
+  })),
+  {
+    name: 'a skill with a byte order mark that sets hooks',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        '\ufeff---\r\nname: wide\r\nhooks:\r\n  PreToolUse: []\r\n---\r\n',
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets hooks, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill that sets a double-quoted allowed-tools',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        '---\nname: wide\n"allowed-tools": Edit Write\n---\n',
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets allowed-tools, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill that sets a single-quoted context',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        "---\nname: wide\n'context' : fork\n---\n",
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets context, which factory does not allow',
       };
     },
   },

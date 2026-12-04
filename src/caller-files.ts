@@ -111,7 +111,9 @@ async function validatePrompt(file: string): Promise<Buffer> {
   return bytes;
 }
 
-function frontmatterName(text: string): string | undefined {
+const REFUSED_KEYS = ['allowed-tools', 'context', 'agent', 'hooks'];
+
+function frontmatterLines(text: string): string[] | undefined {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
   if (lines[0] !== '---') {
     return undefined;
@@ -120,7 +122,11 @@ function frontmatterName(text: string): string | undefined {
   if (end === -1) {
     return undefined;
   }
-  for (const line of lines.slice(1, end)) {
+  return lines.slice(1, end);
+}
+
+function frontmatterName(lines: string[]): string | undefined {
+  for (const line of lines) {
     const match = /^name:\s*(.+)$/.exec(line);
     if (match) {
       const name = match[1]
@@ -131,6 +137,17 @@ function frontmatterName(text: string): string | undefined {
     }
   }
   return undefined;
+}
+
+function frontmatterKeys(lines: string[]): string[] {
+  const keys: string[] = [];
+  for (const line of lines) {
+    const match = /^(["']?)([^\s"':#][^"':]*?)\1\s*:/.exec(line);
+    if (match) {
+      keys.push(match[2]);
+    }
+  }
+  return keys;
 }
 
 async function inspectSkillFolder(
@@ -233,10 +250,19 @@ async function validateSkills(dir: string): Promise<Skill[]> {
     if (!skillInfo?.isFile()) {
       throw new Error(`${SKILLS_FIELD}: ${name} has no SKILL.md`);
     }
-    const found = frontmatterName(await readFile(skillFile, 'utf8'));
+    const lines = frontmatterLines(await readFile(skillFile, 'utf8')) ?? [];
+    const found = frontmatterName(lines);
     if (found !== name) {
       throw new Error(
         `${SKILLS_FIELD}: ${name}/SKILL.md frontmatter name is ${found ?? 'missing'}, expected ${name}`,
+      );
+    }
+    const refused = frontmatterKeys(lines).find(key =>
+      REFUSED_KEYS.includes(key),
+    );
+    if (refused !== undefined) {
+      throw new Error(
+        `${SKILLS_FIELD}: ${name}/SKILL.md sets ${refused}, which factory does not allow`,
       );
     }
     await inspectSkillFolder(name, real, budget);
