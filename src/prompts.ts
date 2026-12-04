@@ -34,7 +34,8 @@ export const DELEGATION_PROMPT =
   'independent, well-defined part of the task: work in separate files or ' +
   'modules, or a broad read-only search. Tell it the files it may change. ' +
   'Do small or tightly coupled work yourself. Never give two running ' +
-  'subagents overlapping files. Subagents cannot run tests. Never run ' +
+  'subagents overlapping files. Subagents do not run the test suite; you ' +
+  'run it after they finish. Never run ' +
   'tests, with run_tests or any other command, in the same turn as you ' +
   'start subagents or while any subagent is running. After the subagents ' +
   "finish, check each subagent's changes, then run the tests once over " +

@@ -80,6 +80,7 @@ void test('round 1 passes the documented options without resume', async () => {
   assert.ok(env);
   const description = options.agents?.[WORKER_AGENT]?.description;
   assert.equal(typeof description, 'string');
+  assert.ok(description!.endsWith('It does not run the test suite.'));
   assert.deepEqual(options, {
     cwd: '/work/run-1',
     model: 'claude-opus-5-5',
@@ -451,7 +452,7 @@ void test('the delegation prompt names the worker and says when to use it', () =
     'overlapping files',
     "check each subagent's changes",
     'final JSON response',
-    'Subagents cannot run tests',
+    'Subagents do not run the test suite; you run it after they finish.',
     'in the same turn as you start subagents',
     'while any subagent is running',
     'run the tests once over the combined change',

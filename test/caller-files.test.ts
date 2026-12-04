@@ -321,6 +321,34 @@ void test('a skill with only name and description passes, and body text naming t
   assert.deepEqual(loaded?.plugin?.skills, ['caller:greet', 'caller:plain']);
 });
 
+void test('a skill with every allowed key, a multi-line description and comments passes', async () => {
+  const {skillsDir, runPath} = await fixture();
+  await writeSkill(
+    skillsDir,
+    'full',
+    [
+      '---',
+      '# a comment',
+      'name: full',
+      'description: >',
+      '  First line',
+      '  second line',
+      '',
+      'license: MIT',
+      "'version': 1.0.0",
+      'argument-hint: <file>',
+      'when_to_use: always',
+      '---',
+      'body',
+    ].join('\n'),
+  );
+  const request = requestWith({skillsDir});
+  await validateCallerFiles(request);
+  await copyCallerFiles(request, runPath);
+  const loaded = await loadCallerFiles(request, runPath);
+  assert.deepEqual(loaded?.plugin?.skills, ['caller:full', 'caller:greet']);
+});
+
 void test('a skill linked to the run folder is refused without leftovers', async () => {
   const {skillsDir, runPath} = await fixture();
   await writeFile(path.join(runPath, 'SKILL.md'), skillText('run-link'));
@@ -683,6 +711,80 @@ const refusals: Refusal[] = [
         implementation: {systemPromptFile: promptFile, skillsDir},
         message:
           'implementation.skillsDir: wide/SKILL.md sets context, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill that sets Hooks with a capital',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'wide', '---\nname: wide\nHooks: x\n---\n');
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets Hooks, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill that sets a double-quoted hooks',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'wide', '---\nname: wide\n"hooks": x\n---\n');
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets hooks, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill with a flow mapping line',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'wide', '---\nname: wide\n{hooks: x}\n---\n');
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets {hooks: x}, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill with a complex key',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        '---\nname: wide\n? hooks\n: x\n---\n',
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets ? hooks, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill that sets an unknown key',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        '---\nname: wide\nmodel: opus\n---\n',
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets model, which factory does not allow',
+      };
+    },
+  },
+  {
+    name: 'a skill with a top-level list item',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(skillsDir, 'wide', '---\nname: wide\n- hooks\n---\n');
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets - hooks, which factory does not allow',
       };
     },
   },

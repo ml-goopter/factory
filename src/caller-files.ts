@@ -113,7 +113,14 @@ async function validatePrompt(file: string): Promise<Buffer> {
   return bytes;
 }
 
-const REFUSED_KEYS = ['allowed-tools', 'context', 'agent', 'hooks'];
+const ALLOWED_KEYS = [
+  'name',
+  'description',
+  'license',
+  'version',
+  'argument-hint',
+  'when_to_use',
+];
 
 function frontmatterLines(text: string): string[] | undefined {
   const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
@@ -141,15 +148,20 @@ function frontmatterName(lines: string[]): string | undefined {
   return undefined;
 }
 
-function frontmatterKeys(lines: string[]): string[] {
-  const keys: string[] = [];
+function refusedFrontmatter(lines: string[]): string | undefined {
   for (const line of lines) {
-    const match = /^(["']?)([^\s"':#][^"':]*?)\1\s*:/.exec(line);
-    if (match) {
-      keys.push(match[2]);
+    if (line.trim() === '' || line.startsWith('#') || /^\s/.test(line)) {
+      continue;
+    }
+    const match = /^(["']?)([^\s"':#{?\-[][^"':]*?)\1\s*:(\s|$)/.exec(line);
+    if (!match) {
+      return line;
+    }
+    if (!ALLOWED_KEYS.includes(match[2])) {
+      return match[2];
     }
   }
-  return keys;
+  return undefined;
 }
 
 async function inspectSkillFolder(
@@ -259,9 +271,7 @@ async function validateSkills(dir: string): Promise<Skill[]> {
         `${SKILLS_FIELD}: ${name}/SKILL.md frontmatter name is ${found ?? 'missing'}, expected ${name}`,
       );
     }
-    const refused = frontmatterKeys(lines).find(key =>
-      REFUSED_KEYS.includes(key),
-    );
+    const refused = refusedFrontmatter(lines);
     if (refused !== undefined) {
       throw new Error(
         `${SKILLS_FIELD}: ${name}/SKILL.md sets ${refused}, which factory does not allow`,

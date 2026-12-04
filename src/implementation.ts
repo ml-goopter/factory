@@ -35,7 +35,7 @@ export const RUN_ENV: Readonly<Record<string, string>> = Object.freeze({
 const WORKER_DESCRIPTION =
   'Implements one independent, well-defined part of the task in this ' +
   'worktree, or runs a broad read-only search, and reports the files it ' +
-  'changed. It cannot run tests.';
+  'changed. It does not run the test suite.';
 
 export async function runImplementation(
   req: ImplementationRequest,
