@@ -123,7 +123,7 @@ const ALLOWED_KEYS = [
 ];
 
 function frontmatterLines(text: string): string[] | undefined {
-  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/);
+  const lines = text.replace(/^\uFEFF/, '').split(/\r\n|\r|\n/);
   if (lines[0] !== '---') {
     return undefined;
   }
@@ -265,6 +265,11 @@ async function validateSkills(dir: string): Promise<Skill[]> {
       throw new Error(`${SKILLS_FIELD}: ${name} has no SKILL.md`);
     }
     const lines = frontmatterLines(await readFile(skillFile, 'utf8')) ?? [];
+    if (lines.some(line => /[\u0085\u2028\u2029]/.test(line))) {
+      throw new Error(
+        `${SKILLS_FIELD}: ${name}/SKILL.md has an unsupported line break`,
+      );
+    }
     const found = frontmatterName(lines);
     if (found !== name) {
       throw new Error(

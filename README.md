@@ -405,7 +405,8 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   one of `name`, `description`, `license`, `version`, `argument-hint` and `when_to_use` (exact, case-sensitive); indented
   continuation lines, blank lines and `#` comments are fine, and anything
   else (another key, a `{...}` flow mapping, a `? ` key, a list item) is
-  refused. Hidden entries (names starting with `.`) and
+  refused. `\r\n`, `\r` and `\n` all end a line, and a frontmatter with
+  U+0085, U+2028 or U+2029 is refused. Hidden entries (names starting with `.`) and
   files directly in the skills folder are ignored; every other subfolder
   must be a valid skill. Each skill folder is copied whole, hidden files
   included, and the agent can read every copied file. A plugin root (a
@@ -456,6 +457,8 @@ given, `<name>` the skill folder):
 - `implementation.skillsDir: <name>/SKILL.md sets <key>, which factory does not allow`
   (`<key>` is the first top-level key not in the allowed list, or the
   whole line when it is not a `key: value` line)
+- `implementation.skillsDir: <name>/SKILL.md has an unsupported line break`
+  (U+0085, U+2028 or U+2029 in the frontmatter)
 - `implementation.skillsDir: <name> links outside its folder: <entry>`
   (`<entry>` is the link's path relative to the skill folder)
 - `implementation.skillsDir is larger than 10485760 bytes`

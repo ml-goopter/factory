@@ -789,6 +789,42 @@ const refusals: Refusal[] = [
     },
   },
   {
+    name: 'a skill that hides a key behind a bare carriage return',
+    setup: async ({promptFile, skillsDir}) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        '---\nname: wide\ndescription: y\rallowed-tools: Edit\n---\n',
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md sets allowed-tools, which factory does not allow',
+      };
+    },
+  },
+  ...['\u0085', '\u2028', '\u2029'].map(mark => ({
+    name: `a skill with a U+${mark.charCodeAt(0).toString(16).padStart(4, '0').toUpperCase()} line break`,
+    setup: async ({
+      promptFile,
+      skillsDir,
+    }: {
+      promptFile: string;
+      skillsDir: string;
+    }) => {
+      await writeSkill(
+        skillsDir,
+        'wide',
+        `---\nname: wide\ndescription: y${mark}allowed-tools: Edit\n---\n`,
+      );
+      return {
+        implementation: {systemPromptFile: promptFile, skillsDir},
+        message:
+          'implementation.skillsDir: wide/SKILL.md has an unsupported line break',
+      };
+    },
+  })),
+  {
     name: 'empty frontmatter name',
     setup: async ({promptFile, skillsDir}) => {
       await writeSkill(skillsDir, 'blank-name', '---\nname:  \n---\n');
