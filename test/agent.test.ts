@@ -39,8 +39,22 @@ void test('passes the schema as a json_schema output format', async () => {
   await runStructuredAgent({prompt: 'p', schema, options: {}, queryFn});
   assert.deepEqual(queryFn.calls[0].options?.outputFormat, {
     type: 'json_schema',
-    schema: z.toJSONSchema(schema),
+    schema: z.toJSONSchema(schema, {target: 'draft-7'}),
   });
+});
+
+void test('names the draft-07 JSON Schema version in the output format', async () => {
+  const queryFn = fakeQuery(() => ({
+    structured_output: {summary: 'x', count: 1},
+  }));
+  await runStructuredAgent({prompt: 'p', schema, options: {}, queryFn});
+  const format = queryFn.calls[0].options?.outputFormat as {
+    schema: Record<string, unknown>;
+  };
+  assert.equal(
+    format.schema.$schema,
+    'http://json-schema.org/draft-07/schema#',
+  );
 });
 
 void test('throws invalid_output when structured output fails the schema', async () => {

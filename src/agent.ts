@@ -35,7 +35,7 @@ export async function runStructuredAgent<T>(params: {
     ...params.options,
     outputFormat: {
       type: 'json_schema',
-      schema: z.toJSONSchema(params.schema),
+      schema: z.toJSONSchema(params.schema, {target: 'draft-7'}),
     },
   };
   let sessionId = '';
