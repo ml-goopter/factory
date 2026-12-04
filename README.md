@@ -78,6 +78,60 @@ protected profile, so each repo opts in by adding `tests` to its
 example below does) keeps that code in the container. This risk is
 accepted, not guarded.
 
+A caller skill (see [Caller prompt and skills](#caller-prompt-and-skills))
+runs with its own frontmatter: `allowed-tools` and `context: fork` in its
+SKILL.md are honoured, within the implementation agent's sandbox. Scripts a
+skill ships run in that sandbox too, so they cannot write outside the
+worktree (plus the sandbox's default write set). This risk is accepted, not
+guarded.
+
+## Subagents
+
+The implementation agent can hand parts of its task to subagents through
+the `Agent` tool. It has one subagent type, `factory-worker`, and nothing
+else:
+
+- `factory-worker`'s prompt is factory's worker rules: work in this git
+  worktree, inside the task scope the parent names; never create, change
+  or delete `.factory.json` at the repository root; never commit, push or
+  change branches; finish with a short report of the files changed. The
+  caller's system prompt comes last, when the request has one. The
+  subagent uses the implementation agent's model and tools, caller skills
+  included, but not `Agent` and not `run_tests`.
+- The implementation agent's prompt says when to delegate: an independent,
+  well-defined part (separate files or modules, or a broad read-only
+  search) goes to a `factory-worker`; small or tightly coupled work it does
+  itself. Two running subagents never get overlapping files, it checks a
+  subagent's changes before it reports, and it owns the final response.
+- Only the implementation agent itself runs tests. It never calls
+  `run_tests` in the same turn as starting subagents or while one is
+  running, and runs the tests once over the combined change after the
+  workers finish. A test run snapshots and restores the whole worktree,
+  so a run alongside a subagent would undo that subagent's edits.
+- No built-in agent types (`general-purpose`, `Explore`, `Plan` and the
+  rest are turned off), no forks (`Agent(fork)` is disallowed), no nesting
+  (a `factory-worker` has no `Agent` tool), foreground only (background
+  tasks are turned off, so the call's result never arrives while a subagent
+  is still editing), and at most 3 subagents at once.
+- Subagents edit the same worktree, in the same sandbox, with the same
+  `acceptEdits` permission mode as the implementation agent.
+- Their cost is part of the implementation call's cost and counts toward
+  `maxBudgetUsd`.
+- MCP servers are not discovered from the caller's skills folder or
+  elsewhere (`strictMcpConfig`); the only MCP tool is factory's own
+  `run_tests`, when the profile has `tests`.
+- factory counts the subagents each implementation call starts. Only
+  subagents that actually started count; an `Agent` call that was denied
+  is not counted. The count is in the round as
+  `implementation.subagents` (and `staticRetry.implementation.subagents`),
+  present only when above 0, and the run's total is `subagents` in
+  `pipeline_status`.
+- The review agent has none of this: no `Agent`, no `Skill`, no caller
+  prompt and no caller skills.
+
+Whether subagents keep the sandbox and `acceptEdits`, and whether their
+cost is in the call's cost, is not yet verified with a live run.
+
 ## Setup
 
 ```sh
@@ -232,6 +286,10 @@ reason as a tool error.
 
 - The tool is always loaded into the agent's prompt, never deferred
   behind tool search.
+- Only the implementation agent has the tool; `factory-worker` subagents
+  do not (see [Subagents](#subagents)). The agent does not run tests while
+  a subagent is running, because the restore below would undo the
+  subagent's edits.
 - One test run at a time per factory run; a call made while another is
   running is refused with `A test run is already in progress` and does not
   count toward the limit.
@@ -281,6 +339,10 @@ is an ordinary file.
   "models": {
     "implementation": {"model": "claude-opus-5-5", "effort": "high"},
     "review": {"model": "claude-opus-5-5", "effort": "xhigh"}
+  },
+  "implementation": {
+    "systemPromptFile": "/Users/me/conventions/prompt.md",
+    "skillsDir": "/Users/me/conventions/skills"
   }
 }
 ```
@@ -298,11 +360,76 @@ validates against that schema refuses a request that still sends it. `maxBudgetU
 the models above are the defaults. The branch `factory/<task.id>` must not
 exist yet in the repo.
 
+`implementation` is optional; see
+[Caller prompt and skills](#caller-prompt-and-skills).
+
 At setup factory resolves `repo.baseRef` to a commit and keeps it for the
 whole run. The worktree branches from that commit, and every diff uses it,
 so moving `main` during a run changes nothing. An unknown ref ends the run
 with `error`: `Base ref <baseRef> not found`. A repo path that is not a git
 repo reports git's own error instead.
+
+### Caller prompt and skills
+
+`implementation.systemPromptFile` and `implementation.skillsDir` give the
+implementation agent and its `factory-worker` subagents your own system
+prompt and skills. Either key may be left out. The reviewer never gets them.
+
+- Both must be absolute paths.
+- The system-prompt file must be a file (symlinks are followed), at most
+  64 KB (65536 bytes), valid UTF-8 and not empty after trimming. Its text
+  is added after factory's own rules, never instead of them, for the
+  implementation agent and for every `factory-worker`.
+- The skills folder holds one folder per skill, `<name>/SKILL.md`. Each
+  `<name>` is lowercase letters, digits and hyphens, not starting with a
+  hyphen, at most 64 characters, and the SKILL.md frontmatter `name` must
+  equal it. A leading byte order mark in SKILL.md is ignored, and an empty
+  `name:` counts as missing. Hidden entries (names starting with `.`) and
+  files directly in the skills folder are ignored; every other subfolder
+  must be a valid skill. Each skill folder is copied whole, hidden files
+  included, and the agent can read every copied file. A plugin root (a
+  folder that holds `skills/`) is usually refused with
+  `implementation.skillsDir: skills has no SKILL.md` (or
+  `<first folder> has no SKILL.md`); pass its `skills/` folder.
+- A symlink inside a skill folder is followed only when its real path
+  stays inside that skill's folder; one that leads outside is refused. The
+  skill folders together may hold at most 10485760 bytes (10 MB).
+- The skills load as a plugin named `caller`, so each is named
+  `caller:<name>`. Only those skills are enabled, and the agent gets the
+  `Skill` tool only when the run has them.
+- `start_pipeline` and `factory run` check both paths before they make a
+  run folder, and setup checks them again. Setup checks everything before
+  it writes anything, then copies them into `runs/<runId>/caller/` before
+  the worktree is made. The copy is atomic: it is written to a temporary
+  folder and renamed into place, so a failed copy leaves no `caller/`
+  folder. Every implementation call, resumed ones included, reads only
+  those copies, so editing or deleting the originals after the run started
+  changes nothing. A resume ends the run with `error`
+  `Run copy missing: <path>` when the prompt copy is missing, or when
+  `skills/<name>/SKILL.md` is missing for any skill in the run's copy.
+
+The checks refuse a request with one of these errors (`<p>` is the path as
+given, `<name>` the skill folder):
+
+- `implementation.systemPromptFile must be absolute`
+- `implementation.systemPromptFile not found: <p>`
+- `implementation.systemPromptFile is not a file: <p>`
+- `implementation.systemPromptFile is larger than 65536 bytes`
+- `implementation.systemPromptFile is empty`
+- `implementation.systemPromptFile is not valid UTF-8`
+- `implementation.skillsDir must be absolute`
+- `implementation.skillsDir not found: <p>`
+- `implementation.skillsDir is not a directory: <p>`
+- `implementation.skillsDir has no skills (expected <name>/SKILL.md folders)`
+- `implementation.skillsDir: <name> is not a valid skill name (lowercase letters, digits and hyphens, at most 64 characters)`
+- `implementation.skillsDir: <name> has no SKILL.md`
+- `implementation.skillsDir: <name>/SKILL.md frontmatter name is <found>, expected <name>`
+  (`<found>` is `missing` when the frontmatter has no `name` or an empty one)
+- `implementation.skillsDir: <name> links outside its folder: <entry>`
+  (`<entry>` is the link's path relative to the skill folder)
+- `implementation.skillsDir is larger than 10485760 bytes`
+- `implementation.skillsDir: <name> could not be copied: <code>` (from the
+  checks when an entry cannot be read, or at setup when the copy fails)
 
 ## Commands
 
@@ -322,6 +449,9 @@ run fails with `Error: Invalid run ID <runId>`. A run ID that already has a
 exists`. `repo.path` must be absolute; `factory run` and `factory resume`
 refuse a relative one with `Error: repo.path must be absolute`, because a
 resume started from another directory would resolve it differently.
+`factory run` also refuses a request whose caller files fail the checks
+under [Caller prompt and skills](#caller-prompt-and-skills), with
+`Error: <reason>`, before it makes a run folder.
 `factory serve-mcp` starts the MCP server (see below).
 
 `factory wait <runId>` blocks until the run is no longer `running`, then
@@ -339,17 +469,21 @@ script from the package root, so a relative request path and the
 `factory run` and `factory resume` print the `PipelineResponse` as JSON. The exit code is 0 when
 the outcome is `approved`, 1 for any other outcome or an error, and 2 for bad
 arguments. A run that fails during setup (no profile, base ref not found,
-branch exists, setup command failed) still prints a JSON response with
-outcome `error` and an `error` field. A thrown error, such as a bad request
+branch exists, a caller-file error from
+[Caller prompt and skills](#caller-prompt-and-skills), setup command
+failed) still prints a JSON response with outcome `error` and an `error`
+field. A thrown error, such as a bad request
 file or an unknown run id, prints `Error: <message>` instead of JSON.
 
 `factory resume <runId>` continues a run from the step where it stopped. A
-finished run prints its saved response. When the run is not done and has a
+finished run prints its saved response. A resume whose copy of a caller
+file is missing ends the run with `error` `Run copy missing: <path>`. When
+the run is not done and has a
 `response.json` (for example after an `error` outcome), resume moves it to
 `runs/<runId>/history/response-<n>.json` before it continues, so a resumed
 run has no stale result while it runs. A run that failed during setup (no
-profile, base ref not found, branch exists, setup command failed) cannot be
-resumed. When the implementation call ends with an SDK result error, or
+profile, base ref not found, branch exists, a caller-file error, setup
+command failed) cannot be resumed. When the implementation call ends with an SDK result error, or
 the stream ends with no result message (`no_result`), and the run has no
 session id yet, factory keeps the call's session id and resume continues
 that session. A thrown error, such as a process or network failure, keeps
@@ -400,6 +534,10 @@ set.
   `cancel_pipeline`.
 - `runs/<runId>/history/response-<n>.json` holds earlier responses, moved
   there on resume.
+- `runs/<runId>/caller/` holds the run's copies of the caller files:
+  `system-prompt.md`, and `plugin/.claude-plugin/plugin.json` with
+  `plugin/skills/<name>/` (see
+  [Caller prompt and skills](#caller-prompt-and-skills)).
 - `work/<runId>` is the git worktree for the run, on branch
   `factory/<task.id>`.
 
@@ -466,7 +604,9 @@ Errors come back as MCP tool errors with a plain message.
   `request` is a request as in [Request file](#request-file). The server
   checks it against the request schema (the error lists the problems),
   refuses a relative `repo.path` with `repo.path must be absolute`, checks
-  the run cap, makes a run ID, writes `runs/<runId>/request.json` and starts
+  the caller files (the errors under
+  [Caller prompt and skills](#caller-prompt-and-skills)), checks the run
+  cap, makes a run ID, writes `runs/<runId>/request.json` and starts
   `factory run <request.json> --run-id <runId>` with its output appended to
   `runs/<runId>/log.txt`. `branch` is `factory/<task.id>` and
   `worktreePath` is `<FACTORY_HOME>/work/<runId>`. Setup errors (no
@@ -476,13 +616,15 @@ Errors come back as MCP tool errors with a plain message.
   `waitCommand` (see below).
 - `pipeline_status({runId})` returns `{runId, status, step?, round?,
   spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?,
-  lastTests?}`.
+  lastTests?, subagents?}`.
   `openFindings` lists the open blocking findings and `nits` is a count.
   `lastTests` is `{round, passed, durationMs}` from the latest check step
   with a `tests` outcome (within a round, the static retry's check is
   preferred over the first check), taken
   from `response.json` when it exists, else `state.json`; it is absent
-  when no gate has run.
+  when no gate has run. `subagents` is the number of `factory-worker`
+  subagents over every round's implementation and static retry calls,
+  from the same file; it is absent when there were none.
   `status` is decided in this order:
   1. `running`: the run lock is live, or the process the server started
      (`spawned.json`) is still alive with the same start time. `step` is
@@ -600,12 +742,17 @@ session, in any repo:
   with static checks only, shows the task and the profile's setup and
   check commands every time (marked "(existing, unchanged)" when it did not
   draft them) and notes uncommitted changes the run will not include, and
-  starts the run only after you say yes. It refuses to start from a
+  starts the run only after you say yes. When you name a system-prompt
+  file or a skills folder, it adds them as `implementation` and shows them
+  in the confirmation with the skills as `caller:<name>`; it never picks
+  such files itself. The confirmation always says the implementation
+  agent may start `factory-worker` subagents. It refuses to start from a
   factory worktree and names the main checkout to use instead. It then runs the `waitCommand` in the
   background, hands the prompt back, and reports the outcome, findings,
-  branch, worktree and agent sessions when the run ends. A saved
+  branch, worktree, subagent counts and agent sessions when the run ends. A saved
   `.factory.json` is left uncommitted.
-- `/factory-runs` lists runs; `/factory-runs <runId>` shows one;
+- `/factory-runs` lists runs; `/factory-runs <runId>` shows one, with its
+  `factory-worker` subagent counts;
   `/factory-runs cancel <runId>` and `/factory-runs resume <runId>` ask
   before they act. Cleanup is shown as the `git worktree remove` and
   `git branch -D` commands under [Commands](#commands), never run.
