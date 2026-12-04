@@ -9,7 +9,9 @@ export interface ShellResult {
 
 export const KILL_GRACE_MS = 30000;
 
-const liveChildren = new Map<ChildProcess, Promise<void>>();
+const GROUP_POLL_MS = 50;
+
+const liveChildren = new Set<ChildProcess>();
 
 function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) {
@@ -26,32 +28,45 @@ function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
-function within(exited: Promise<void>, ms: number): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const deadline = new Promise<void>(resolve => {
-    timer = setTimeout(resolve, ms);
-  });
-  return Promise.race([exited, deadline]).finally(() => clearTimeout(timer));
+function groupAlive(pid: number): boolean {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
 }
 
-async function stopGroup(
+async function untilGroupGone(
   child: ChildProcess,
-  exited: Promise<void>,
   graceMs: number,
 ): Promise<void> {
+  const pid = child.pid;
+  if (pid === undefined) {
+    return;
+  }
+  const deadline = performance.now() + graceMs;
+  while (groupAlive(pid)) {
+    const left = deadline - performance.now();
+    if (left <= 0) {
+      return;
+    }
+    await new Promise(resolve =>
+      setTimeout(resolve, Math.min(GROUP_POLL_MS, left)),
+    );
+  }
+}
+
+async function stopGroup(child: ChildProcess, graceMs: number): Promise<void> {
   signalGroup(child, 'SIGTERM');
-  await within(exited, graceMs);
+  await untilGroupGone(child, graceMs);
   signalGroup(child, 'SIGKILL');
 }
 
 export async function killAllShellChildren(
   graceMs = KILL_GRACE_MS,
 ): Promise<void> {
-  await Promise.all(
-    [...liveChildren].map(([child, exited]) =>
-      stopGroup(child, exited, graceMs),
-    ),
-  );
+  await Promise.all([...liveChildren].map(child => stopGroup(child, graceMs)));
 }
 
 export function liveShellChildCount(): number {
@@ -84,20 +99,14 @@ export function runShell(
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    const exited = new Promise<void>(done => {
-      child.once('exit', () => done());
-      child.once('error', () => done());
-    });
-    liveChildren.set(child, exited);
+    liveChildren.add(child);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      void stopGroup(child, exited, opts.killGraceMs ?? KILL_GRACE_MS).then(
-        () => {
-          child.stdout.destroy();
-          child.stderr.destroy();
-        },
-      );
+      void stopGroup(child, opts.killGraceMs ?? KILL_GRACE_MS).then(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+      });
     }, opts.timeoutMs);
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));

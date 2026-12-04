@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -116,5 +116,33 @@ void test('killAllShellChildren kills a command that ignores SIGTERM after the g
     assert.ok(performance.now() - started < 3000);
   } finally {
     await running.catch(() => undefined);
+  }
+});
+
+void test('a timed-out compound command keeps the grace for its script cleanup', async () => {
+  const dir = await tempDir();
+  try {
+    const script = path.join(dir, 'slow-cleanup.sh');
+    await writeFile(
+      script,
+      [
+        '#!/bin/sh',
+        "trap 'sleep 1; echo cleaned > marker' EXIT",
+        "trap 'exit 3' TERM",
+        'sleep 30 &',
+        'wait',
+        '',
+      ].join('\n'),
+    );
+    await chmod(script, 0o755);
+    const result = await runShell('cd . && ./slow-cleanup.sh', {
+      cwd: dir,
+      timeoutMs: 300,
+      killGraceMs: 5000,
+    });
+    assert.equal(result.exitCode, 124);
+    assert.equal(await readFile(path.join(dir, 'marker'), 'utf8'), 'cleaned\n');
+  } finally {
+    await rm(dir, {recursive: true, force: true});
   }
 });
