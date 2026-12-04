@@ -15,6 +15,8 @@ Never start a run the user has not seen and approved, profile included.
 
 Use the user's words after the command, or what they point to (an issue, a plan section, a file); read it. If nothing usable is given, ask once what to build.
 
+When the user gives a system-prompt file or a skills folder, or asks that the run follow their conventions or use their skills from files they name, take those paths for `implementation` (step 3). Never pick files the user did not name.
+
 ## 2. Repo and base ref
 
 - Repo: `git rev-parse --show-toplevel` in the session's folder. It must be an absolute path. If this is not a git repo, say so and stop.
@@ -34,6 +36,11 @@ Read enough of the repo to fill the task (fill `tests.suites` after step 4, when
 - `tests.suites`: only when the profile (step 4) has `tests`. Pick the existing test suites the change touches, each a full match of the profile's `tests.suitePattern`, using only the characters `A-Za-z0-9_@./:=+-`, at most 200 characters each, and at most 20 suites. Leave `tests` out when none apply, or when the profile has no `tests` (factory refuses such a task with `Task has tests but the repo profile has no tests command`). A task never carries a test command; it comes only from the profile.
 - `limits`: `{}`, with `maxBudgetUsd` only if the user gives a budget. A run has no round limit: it goes on until it is approved, blocked, errors, or spends its budget. It also ends `blocked` when two check attempts in a row fail the same checks with the same changes.
 - Leave `models` out, so factory's defaults apply.
+- `implementation`: only when step 1 took a system-prompt file or a skills folder. `{"systemPromptFile": "<absolute path>", "skillsDir": "<absolute path>"}`, each key only when given. Resolve each path to an absolute path. Check that:
+  - the prompt file exists, is a file, is not empty and is at most 64 KB (65536 bytes);
+  - the skills folder holds one `<name>/SKILL.md` folder per skill, each `<name>` made of lowercase letters, digits and hyphens (at most 64 characters), and each SKILL.md's frontmatter `name` equals its folder name. Hidden entries and top-level files are ignored. A folder that holds `skills/` is a plugin root; point at its `skills/` folder instead.
+
+  If a check fails, tell the user and ask what to do. factory checks both again when the run starts and refuses it with the reason.
 
 The request has this shape:
 
@@ -49,7 +56,11 @@ The request has this shape:
     "tests": {"suites": ["<suite>"]}
   },
   "repo": {"path": "<repo root>", "baseRef": "<branch or commit>"},
-  "limits": {}
+  "limits": {},
+  "implementation": {
+    "systemPromptFile": "<absolute path>",
+    "skillsDir": "<absolute path>"
+  }
 }
 ```
 
@@ -83,7 +94,9 @@ Show one block with:
 - the profile's `setup` commands, `checks` (name and command, and `fix` when there is one) and `tests` when it has one (`command`, `suitePattern`, and `item`, `join`, `timeoutMs` and `env` when set), always. Setup and the test command run outside the sandbox, and the agent gets `run_tests` whenever the profile has `tests`, with or without suites, so the user must see them every time. Mark the profile "(new)" or "(changed)" when you drafted it, with a line saying it will be saved to the `path` that `get_repo_profile` returned, uncommitted; otherwise mark it "(existing, unchanged)";
 - when the task has `tests.suites`: the suites, the test command with them filled in (each suite written as `item`, joined with `join`, in place of `{suites}`), and the line "The agent may add suites for test files it writes.";
 - whenever the profile has `tests` (existing or drafted) and its command does not run the tests inside a container (judge from the command; when unsure, treat it as host-run): the line "The agent will be able to run code it writes outside the sandbox through run_tests.";
-- when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit.
+- when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit;
+- when the request has `implementation`: the prompt file path with its size, and the skills folder path with its skill names as `caller:<name>`, followed by the line "The implementation agent and its subagents get this prompt after factory's rules and can use these skills; the reviewer does not. factory copies them into the run, so later edits do not affect it.";
+- always: the line "The implementation agent may start factory-worker subagents in the same worktree and sandbox; their cost counts toward the budget."
 
 Then ask: "Start this run?"
 
@@ -113,6 +126,7 @@ Report:
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
 - the number of rounds and the total cost (`totalCostUsd`);
 - when the run had a test gate, per round: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none (static checks or scope failed first, or no suites were gated), and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
+- per round, the number of factory-worker subagents: `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
 - open findings, blocking first, each with its file and a one-line summary;
 - the nits count;
 - on `approved`: the branch and the commit;
