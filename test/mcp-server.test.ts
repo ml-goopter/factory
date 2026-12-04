@@ -659,7 +659,7 @@ const PROFILE = {
 async function tempRepo(files: Record<string, string> = {}): Promise<string> {
   const repo = await makeTempRepo({'README.md': '# Readme\n', ...files});
   dirs.push(repo);
-  return repo;
+  return realpath(repo);
 }
 
 async function plainDir(): Promise<string> {
@@ -755,8 +755,48 @@ void test('get_repo_profile accepts a symlink to the repo root', async () => {
   const {client} = await connect(await makeHome());
   assert.deepEqual(
     json(await call(client, 'get_repo_profile', {repoPath: link})),
-    {path: path.join(link, '.factory.json'), exists: true, profile: PROFILE},
+    {path: path.join(repo, '.factory.json'), exists: true, profile: PROFILE},
   );
+});
+
+async function dotDotThroughSymlink(
+  files: Record<string, string> = {},
+): Promise<{repo: string; outside: string; repoPath: string}> {
+  const repo = await tempRepo({'child/keep.txt': 'x\n', ...files});
+  const outside = await realpath(await plainDir());
+  const link = path.join(outside, 'link');
+  await symlink(path.join(repo, 'child'), link);
+  return {repo, outside, repoPath: `${link}/..`};
+}
+
+void test('get_repo_profile reads the real root for <symlink>/..', async () => {
+  const {repo, outside, repoPath} = await dotDotThroughSymlink({
+    '.factory.json': JSON.stringify(PROFILE),
+  });
+  await writeFile(
+    path.join(outside, '.factory.json'),
+    JSON.stringify({checks: []}),
+  );
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(json(await call(client, 'get_repo_profile', {repoPath})), {
+    path: path.join(repo, '.factory.json'),
+    exists: true,
+    profile: PROFILE,
+  });
+});
+
+void test('save_repo_profile writes at the real root for <symlink>/..', async () => {
+  const {repo, outside, repoPath} = await dotDotThroughSymlink();
+  const {client} = await connect(await makeHome());
+  assert.deepEqual(
+    json(await call(client, 'save_repo_profile', {repoPath, profile: PROFILE})),
+    {path: path.join(repo, '.factory.json')},
+  );
+  assert.equal(
+    await readFile(path.join(repo, '.factory.json'), 'utf8'),
+    JSON.stringify(PROFILE, null, 2) + '\n',
+  );
+  assert.deepEqual(await readdir(outside), ['link']);
 });
 
 void test('save_repo_profile writes .factory.json with 2-space JSON and a trailing newline', async () => {

@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {closeSync, openSync} from 'node:fs';
-import {mkdir, readFile, realpath} from 'node:fs/promises';
+import {mkdir} from 'node:fs/promises';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 
@@ -17,8 +17,8 @@ import {
 } from './cancel-escalation.js';
 import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
 import {
-  parseRepoProfile,
   profilePath,
+  readRepoProfile,
   requireRepoRoot,
 } from './repo-profiles.js';
 import {recordSpawned} from './run-lock.js';
@@ -93,44 +93,11 @@ function requireRunId(runId: string): void {
   }
 }
 
-async function requireRepoPath(repoPath: string): Promise<void> {
+async function requireRepoPath(repoPath: string): Promise<string> {
   if (!path.isAbsolute(repoPath)) {
     throw new Error('repoPath must be absolute');
   }
-  await realpath(repoPath);
-  await requireRepoRoot(repoPath);
-}
-
-async function readRepoProfile(repoPath: string) {
-  const file = profilePath(repoPath);
-  let raw: string;
-  try {
-    raw = await readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return {path: file, exists: false};
-    }
-    throw error;
-  }
-  let value: unknown;
-  try {
-    value = JSON.parse(raw);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return {
-      path: file,
-      exists: true,
-      error: `Invalid repo profile ${file}: ${message}`,
-    };
-  }
-  const {profile, error} = parseRepoProfile(value);
-  return profile
-    ? {path: file, exists: true, profile}
-    : {
-        path: file,
-        exists: true,
-        error: `Invalid repo profile ${file}: ${error}`,
-      };
+  return requireRepoRoot(repoPath);
 }
 
 export function createFactoryServer(deps: McpDeps): McpServer {
@@ -300,8 +267,8 @@ export function createFactoryServer(deps: McpDeps): McpServer {
       inputSchema: {repoPath: z.string()},
     },
     async ({repoPath}) => {
-      await requireRepoPath(repoPath);
-      return jsonResult(await readRepoProfile(repoPath));
+      const root = await requireRepoPath(repoPath);
+      return jsonResult(await readRepoProfile(root));
     },
   );
 
@@ -313,8 +280,8 @@ export function createFactoryServer(deps: McpDeps): McpServer {
       inputSchema: {repoPath: z.string(), profile: RepoProfileSchema},
     },
     async ({repoPath, profile}) => {
-      await requireRepoPath(repoPath);
-      const file = profilePath(repoPath);
+      const root = await requireRepoPath(repoPath);
+      const file = profilePath(root);
       await writeJsonAtomic(file, profile);
       return jsonResult({path: file});
     },

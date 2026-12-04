@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {after, test} from 'node:test';
@@ -126,7 +133,7 @@ void test('resume rereads .factory.json and reports it missing as the run error'
     factoryHome: home,
   });
   assert.equal(failed.outcome, 'error');
-  const profile = path.join(repo, '.factory.json');
+  const profile = path.join(await realpath(repo), '.factory.json');
   await rm(profile);
   const working = workingFake();
   const missing = await resumeRun(failed.runId, {
