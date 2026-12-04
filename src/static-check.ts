@@ -10,7 +10,7 @@ import type {
   StaticCheckRequest,
   StaticCheckResponse,
 } from './contracts.js';
-import {collectChangeSet, inScope} from './git.js';
+import {collectChangeSet, git, inScope} from './git.js';
 import {runShell} from './shell.js';
 import {
   DEFAULT_TEST_TIMEOUT_MS,
@@ -91,16 +91,24 @@ function factoryEnv(
   return env;
 }
 
-export function testEnv(
-  ctx: CheckContext & {runId: string},
+type TestContext = CheckContext & {runId: string};
+
+function testVars(
+  ctx: TestContext,
   changedFilesPath?: string,
 ): Record<string, string> {
   return {
-    ...baseEnv(),
     ...factoryEnv(ctx, changedFilesPath),
     FACTORY_RUN_ID: ctx.runId,
     FACTORY_RUN_SLOT: testRunSlot(ctx.runId),
   };
+}
+
+export function testEnv(
+  ctx: TestContext,
+  changedFilesPath?: string,
+): Record<string, string> {
+  return {...baseEnv(), ...testVars(ctx, changedFilesPath)};
 }
 
 function scopeOutcome(outOfScope: string[]): StaticCheckOutcome {
@@ -134,14 +142,30 @@ function gateSuites(
   return {suites: [...suites], notes};
 }
 
-function sameChanges(a: ChangeSet, b: ChangeSet): boolean {
-  const paths = (changes: ChangeSet) =>
-    changes.files.map(file => file.path).join('\0');
-  return a.diff === b.diff && paths(a) === paths(b);
-}
-
 function withNotes(notes: string[], output: string): string {
   return notes.map(note => `${note}\n`).join('') + output;
+}
+
+async function restoreWorktree(
+  worktreePath: string,
+  tree: string,
+): Promise<string[]> {
+  await git(worktreePath, ['add', '-A']);
+  const changed = await git(worktreePath, [
+    'diff-index',
+    '--cached',
+    '--no-renames',
+    '--name-only',
+    '-z',
+    tree,
+  ]);
+  const paths = changed.split('\0').filter(file => file !== '');
+  if (paths.length > 0) {
+    await git(worktreePath, ['read-tree', tree]);
+    await git(worktreePath, ['checkout-index', '-a', '-f']);
+    await git(worktreePath, ['clean', '-fd']);
+  }
+  return paths;
 }
 
 async function runTestGate(
@@ -164,28 +188,27 @@ async function runTestGate(
       durationMs: 0,
     };
   }
+  await git(req.worktreePath, ['add', '-A']);
+  const tree = (await git(req.worktreePath, ['write-tree'])).trim();
   const outcome = await runCommand(
     'tests',
     fillTestCommand(tests.spec, suites),
     req.worktreePath,
     {
-      ...testEnv({...req, runId: tests.runId}, listFile),
+      ...baseEnv(),
       ...tests.spec.env,
+      ...testVars({...req, runId: tests.runId}, listFile),
     },
     tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
   );
   outcome.outputTail = withNotes(notes, outcome.outputTail);
-  const after = await collectChangeSet(
-    req.worktreePath,
-    req.baseRef,
-    req.scope,
-  );
-  if (!sameChanges(changes, after)) {
+  const changed = await restoreWorktree(req.worktreePath, tree);
+  if (changed.length > 0) {
     const separator =
       outcome.outputTail === '' || outcome.outputTail.endsWith('\n')
         ? ''
         : '\n';
-    outcome.outputTail = `${outcome.outputTail}${separator}Test command changed the worktree`;
+    outcome.outputTail = `${outcome.outputTail}${separator}Test command changed the worktree:\n${changed.join('\n')}`;
     if (outcome.exitCode === 0) {
       outcome.exitCode = 1;
     }

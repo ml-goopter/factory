@@ -1059,3 +1059,40 @@ void test('a failed test gate goes back to the agent in failedChecks', async () 
   );
   assert.equal(fake.calls.filter(isReview).length, 1);
 });
+
+void test('a file written by the test command never reaches an approved commit', async () => {
+  const {repo, home} = await setup({
+    ...DEFAULT_PROFILE,
+    tests: {
+      command: 'echo artifact > artifact.txt # {suites}',
+      suitePattern: '[a-z_]+',
+    },
+  });
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.notEqual(response.outcome, 'approved');
+  assert.equal(response.commit, undefined);
+  assert.equal(
+    await exists(path.join(response.worktreePath, 'artifact.txt')),
+    false,
+  );
+  for (const round of response.rounds) {
+    for (const check of [round.staticCheck, round.staticRetry?.staticCheck]) {
+      if (!check) continue;
+      assert.ok(
+        !check.response.changes.files.some(f => f.path === 'artifact.txt'),
+      );
+      const tests = check.response.outcomes.find(o => o.name === 'tests');
+      assert.ok(tests);
+      assert.match(tests.outputTail, /changed the worktree:\nartifact\.txt$/);
+    }
+  }
+  assert.equal(fake.calls.filter(isReview).length, 0);
+});

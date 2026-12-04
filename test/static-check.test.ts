@@ -536,7 +536,12 @@ void test('a test command that changes the worktree fails the gate', async () =>
   const tests = response.outcomes.find(o => o.name === 'tests');
   assert.ok(tests);
   assert.notEqual(tests.exitCode, 0);
-  assert.match(tests.outputTail, /Test command changed the worktree/);
+  assert.ok(
+    tests.outputTail.endsWith(
+      'Test command changed the worktree:\nleft-behind.txt',
+    ),
+  );
+  assert.equal(existsSync(path.join(tools.worktree, 'left-behind.txt')), false);
 });
 
 void test('a test command that edits a changed file fails the gate', async () => {
@@ -551,7 +556,69 @@ void test('a test command that edits a changed file fails the gate', async () =>
   assert.equal(response.passed, false);
   const tests = response.outcomes.find(o => o.name === 'tests');
   assert.ok(tests);
-  assert.match(tests.outputTail, /Test command changed the worktree/);
+  assert.ok(
+    tests.outputTail.endsWith('Test command changed the worktree:\nsrc/a.ts'),
+  );
+  assert.equal(
+    await readFile(path.join(tools.worktree, 'src/a.ts'), 'utf8'),
+    'export const a = 2;\n',
+  );
+});
+
+void test('a test command that deletes a file has it restored', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {command: `"${tools.script}" {suites} && rm README.md`},
+    }),
+  );
+  assert.equal(response.passed, false);
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.ok(
+    tests.outputTail.endsWith('Test command changed the worktree:\nREADME.md'),
+  );
+  assert.equal(
+    await readFile(path.join(tools.worktree, 'README.md'), 'utf8'),
+    '# Readme\n',
+  );
+});
+
+void test('a test command may write ignored files', async () => {
+  const tools = await testSetup();
+  const exclude = (
+    await runShell('git rev-parse --git-path info/exclude', {
+      cwd: tools.worktree,
+      timeoutMs: 5000,
+    })
+  ).output.trim();
+  await mkdir(path.dirname(path.resolve(tools.worktree, exclude)), {
+    recursive: true,
+  });
+  await writeFile(path.resolve(tools.worktree, exclude), 'cache/\n');
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {
+        command: `"${tools.script}" {suites} && mkdir -p cache && touch cache/x`,
+      },
+    }),
+  );
+  assert.equal(response.passed, true);
+  assert.ok(existsSync(path.join(tools.worktree, 'cache/x')));
+});
+
+void test('a change made by a check command is not blamed on the tests', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      checks: [{name: 'writer', command: 'echo x > from-check.txt'}],
+    }),
+  );
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.equal(tests.exitCode, 0);
+  assert.doesNotMatch(tests.outputTail, /changed the worktree/);
+  assert.equal(response.passed, true);
 });
 
 void test('kills a test command at its timeout', async () => {
@@ -579,6 +646,19 @@ void test('the test command sees the run id, run slot and spec env', async () =>
   assert.match(tests.outputTail, /^run: 20261204T182457-B95C82$/m);
   assert.match(tests.outputTail, /^slot: factory_20261204t182457_b95c82$/m);
   assert.match(tests.outputTail, /^extra: extra-value$/m);
+});
+
+void test('spec env cannot override the factory variables', async () => {
+  const tools = await testSetup();
+  const response = await runStaticCheck(
+    testRequest(tools, {
+      spec: {env: {FACTORY_RUN_SLOT: 'mine', FACTORY_RUN_ID: 'mine'}},
+    }),
+  );
+  const tests = response.outcomes.find(o => o.name === 'tests');
+  assert.ok(tests);
+  assert.match(tests.outputTail, /^slot: factory_20261204t182457_b95c82$/m);
+  assert.match(tests.outputTail, /^run: 20261204T182457-B95C82$/m);
 });
 
 void test('testEnv adds the run id and slot to the check env', () => {
