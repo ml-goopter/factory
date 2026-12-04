@@ -6,6 +6,7 @@ import type {AgentTestRun, Task, TestSpec} from './contracts.js';
 import {collectChangeSet} from './git.js';
 import {runShell} from './shell.js';
 import {keepWorktree, tail} from './static-check.js';
+import type {SnapshotRecorder} from './static-check.js';
 import {
   DEFAULT_TEST_TIMEOUT_MS,
   MAX_SUITES,
@@ -48,6 +49,7 @@ export function createTestRunner(opts: {
   scope: Task['scope'];
   env: Record<string, string>;
   record: (run: AgentTestRun) => Promise<void>;
+  snapshot?: SnapshotRecorder;
   limit?: number;
 }): TestRunner {
   const {spec, worktreePath} = opts;
@@ -64,12 +66,15 @@ export function createTestRunner(opts: {
       opts.baseRef,
       opts.scope,
     );
-    const {result, changed} = await keepWorktree(worktreePath, () =>
-      runShell(fillTestCommand(spec, suites), {
-        cwd: worktreePath,
-        env,
-        timeoutMs,
-      }),
+    const {result, changed} = await keepWorktree(
+      worktreePath,
+      () =>
+        runShell(fillTestCommand(spec, suites), {
+          cwd: worktreePath,
+          env,
+          timeoutMs,
+        }),
+      opts.snapshot,
     );
     const output = tail(result.output);
     const outputTail =

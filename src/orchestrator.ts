@@ -12,7 +12,7 @@ import type {
   TestSpec,
 } from './contracts.js';
 import {emptyLedger} from './decide.js';
-import {branchExists, createWorktree, resolveCommit} from './git.js';
+import {branchExists, createWorktree, git, resolveCommit} from './git.js';
 import {
   branchName,
   buildResponse,
@@ -35,7 +35,7 @@ import {
   saveResponse,
   saveState,
 } from './run-store.js';
-import {runSetup} from './static-check.js';
+import {restoreWorktree, runSetup} from './static-check.js';
 import {validateSuites} from './test-spec.js';
 
 export interface PipelineDeps {
@@ -159,6 +159,15 @@ function keepImplementationSession(state: RunState, error: AgentRunError) {
   }
 }
 
+async function restoreTestSnapshot(ctx: StepContext): Promise<void> {
+  const {state} = ctx;
+  if (state.testSnapshot === undefined) return;
+  await restoreWorktree(state.worktreePath, state.testSnapshot);
+  await git(state.worktreePath, ['reset', '-q']);
+  delete state.testSnapshot;
+  await saveState(ctx.runsDir, state);
+}
+
 export async function continueRun(
   state: RunState,
   deps: PipelineDeps,
@@ -179,6 +188,7 @@ export async function continueRun(
     const profile = await loadRepoProfile(root);
     ctx.checks = resolveChecks(task, profile);
     ctx.tests = resolveTests(task, profile);
+    await restoreTestSnapshot(ctx);
     while (!ending) {
       ending = await advance(ctx);
     }

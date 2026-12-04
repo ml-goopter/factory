@@ -1212,6 +1212,35 @@ void test('a file written by the test command never reaches an approved commit',
   assert.equal(fake.calls.filter(isReview).length, 0);
 });
 
+void test('the gate saves its snapshot in state while the command runs', async () => {
+  const capture = await mkdtemp(path.join(os.tmpdir(), 'factory-capture-'));
+  cleanup.push(capture);
+  const saved = path.join(capture, 'state.json');
+  const {repo, home} = await setup({
+    ...DEFAULT_PROFILE,
+    tests: {
+      command: `cp "$FACTORY_WORKTREE/../../runs/$FACTORY_RUN_ID/state.json" '${saved}' # {suites}`,
+      suitePattern: '[a-z_]+',
+    },
+  });
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(testsRequest(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const during = JSON.parse(await readFile(saved, 'utf8')) as {
+    testSnapshot?: string;
+  };
+  assert.match(during.testSnapshot ?? '', /^[0-9a-f]{40,64}$/);
+  const state = await loadState(path.join(home, 'runs'), response.runId);
+  assert.equal(state.testSnapshot, undefined);
+});
+
 async function callRunTests(call: QueryCall, suites: string[]) {
   const server = call.options?.mcpServers?.factory_tests as
     McpSdkServerConfigWithInstance | undefined;

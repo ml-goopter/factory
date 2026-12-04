@@ -31,6 +31,7 @@ function runner(
   spec: TestSpec,
   runs: AgentTestRun[] = [],
   env: Record<string, string> = {},
+  snapshots: Array<string | undefined> = [],
 ): TestRunner {
   return createTestRunner({
     spec,
@@ -40,6 +41,9 @@ function runner(
     env: {PATH: process.env.PATH ?? '', ...env},
     record: async run => {
       runs.push(run);
+    },
+    snapshot: async tree => {
+      snapshots.push(tree);
     },
   });
 }
@@ -172,6 +176,23 @@ void test('a command that changes the worktree is reverted and says so', async (
   );
   assert.equal(await readFile(path.join(dir, 'kept.txt'), 'utf8'), 'kept\n');
   await assert.rejects(readFile(path.join(dir, 'junk.txt')));
+});
+
+void test('the snapshot tree is reported before the command and cleared after', async () => {
+  const dir = await repo();
+  const snapshots: Array<string | undefined> = [];
+  const marker = path.join(dir, '.git', 'seen');
+  const result = await runner(
+    dir,
+    {command: `echo {suites} > '${marker}'`, suitePattern: '[a-z]+'},
+    [],
+    {},
+    snapshots,
+  ).run(['s']);
+  assert.ok(!('error' in result));
+  assert.equal(snapshots.length, 2);
+  assert.match(snapshots[0] ?? '', /^[0-9a-f]{40,64}$/);
+  assert.equal(snapshots[1], undefined);
 });
 
 async function callTool(

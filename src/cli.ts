@@ -93,9 +93,10 @@ async function fileExists(file: string): Promise<boolean> {
 
 function installSignalHandlers(runsDir: string, runId: string): () => void {
   const onSignal = () => {
-    killAllShellChildren();
-    releaseRunLockSync(runsDir, runId);
-    process.exit(130);
+    void killAllShellChildren().finally(() => {
+      releaseRunLockSync(runsDir, runId);
+      process.exit(130);
+    });
   };
   process.once('SIGTERM', onSignal);
   process.once('SIGINT', onSignal);

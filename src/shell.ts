@@ -7,27 +7,51 @@ export interface ShellResult {
   durationMs: number;
 }
 
-const liveChildren = new Set<ChildProcess>();
+export const KILL_GRACE_MS = 30000;
 
-function killGroup(child: ChildProcess): void {
+const liveChildren = new Map<ChildProcess, Promise<void>>();
+
+function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (child.pid === undefined) {
     return;
   }
   try {
-    process.kill(-child.pid, 'SIGKILL');
+    process.kill(-child.pid, signal);
   } catch {
     try {
-      child.kill('SIGKILL');
+      child.kill(signal);
     } catch {
       return;
     }
   }
 }
 
-export function killAllShellChildren(): void {
-  for (const child of liveChildren) {
-    killGroup(child);
-  }
+function within(exited: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(resolve, ms);
+  });
+  return Promise.race([exited, deadline]).finally(() => clearTimeout(timer));
+}
+
+async function stopGroup(
+  child: ChildProcess,
+  exited: Promise<void>,
+  graceMs: number,
+): Promise<void> {
+  signalGroup(child, 'SIGTERM');
+  await within(exited, graceMs);
+  signalGroup(child, 'SIGKILL');
+}
+
+export async function killAllShellChildren(
+  graceMs = KILL_GRACE_MS,
+): Promise<void> {
+  await Promise.all(
+    [...liveChildren].map(([child, exited]) =>
+      stopGroup(child, exited, graceMs),
+    ),
+  );
 }
 
 export function liveShellChildCount(): number {
@@ -43,7 +67,12 @@ function signalExitCode(signal: NodeJS.Signals | null): number {
 
 export function runShell(
   command: string,
-  opts: {cwd: string; env?: Record<string, string>; timeoutMs: number},
+  opts: {
+    cwd: string;
+    env?: Record<string, string>;
+    timeoutMs: number;
+    killGraceMs?: number;
+  },
 ): Promise<ShellResult> {
   return new Promise((resolve, reject) => {
     const started = performance.now();
@@ -55,13 +84,20 @@ export function runShell(
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    liveChildren.add(child);
+    const exited = new Promise<void>(done => {
+      child.once('exit', () => done());
+      child.once('error', () => done());
+    });
+    liveChildren.set(child, exited);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
-      killGroup(child);
-      child.stdout.destroy();
-      child.stderr.destroy();
+      void stopGroup(child, exited, opts.killGraceMs ?? KILL_GRACE_MS).then(
+        () => {
+          child.stdout.destroy();
+          child.stderr.destroy();
+        },
+      );
     }, opts.timeoutMs);
     child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
     child.stderr.on('data', (chunk: Buffer) => chunks.push(chunk));

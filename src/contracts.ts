@@ -377,6 +377,7 @@ export const RunStateSchema = z
     spentUsd: z.number(),
     ledger: FindingLedgerSchema,
     pendingTestRuns: z.array(AgentTestRunSchema).optional(),
+    testSnapshot: z.string().optional(),
     error: z.string().optional(),
   })
   .strict();

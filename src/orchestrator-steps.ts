@@ -194,6 +194,14 @@ async function commitApproved(state: RunState, round: Round): Promise<string> {
   return commitAll(worktreePath, message);
 }
 
+function recordSnapshot(ctx: StepContext) {
+  return async (tree: string | undefined) => {
+    if (tree === undefined) delete ctx.state.testSnapshot;
+    else ctx.state.testSnapshot = tree;
+    await saveState(ctx.runsDir, ctx.state);
+  };
+}
+
 function agentTests(ctx: StepContext, spec: TestSpec) {
   const {state} = ctx;
   return {
@@ -209,6 +217,7 @@ function agentTests(ctx: StepContext, spec: TestSpec) {
       state.pendingTestRuns = [...(state.pendingTestRuns ?? []), run];
       await saveState(ctx.runsDir, state);
     },
+    snapshot: recordSnapshot(ctx),
   };
 }
 
@@ -256,7 +265,9 @@ export async function staticCheckStep(
       runId: state.runId,
     };
   }
-  const response = await runStaticCheck(request);
+  const response = await runStaticCheck(request, {
+    snapshot: recordSnapshot(ctx),
+  });
   ctx.pending = undefined;
   const current = currentRound(state);
   const staticCheck = {request, response};

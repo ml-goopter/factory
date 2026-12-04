@@ -14,6 +14,7 @@ import {after, test} from 'node:test';
 import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
 
 import type {PipelineRequest} from '../src/contracts.js';
+import {git} from '../src/git.js';
 import {resumeRun, runPipeline} from '../src/orchestrator.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
 import {loadResponse, loadState, saveState} from '../src/run-store.js';
@@ -438,4 +439,63 @@ void test('resume refuses task suites the profile pattern no longer matches', as
     'Task tests: test suite "greet_suite" does not match [0-9]+',
   );
   assert.equal(working.calls.length, 0);
+});
+
+void test('resume restores the worktree to a test snapshot left by an interruption', async () => {
+  const {repo, home} = await setup();
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const worktree = failed.worktreePath;
+  await git(worktree, ['add', '-A']);
+  const tree = (await git(worktree, ['write-tree'])).trim();
+  await writeFile(path.join(worktree, 'artifact.txt'), 'left by tests\n');
+  await mkdir(path.join(worktree, 'nested'));
+  const nested = path.join(worktree, 'nested');
+  await git(nested, ['init', '-q']);
+  await writeFile(path.join(nested, 'a.txt'), 'a\n');
+  await git(nested, ['add', 'a.txt']);
+  await git(nested, [
+    '-c',
+    'user.name=t',
+    '-c',
+    'user.email=t@t',
+    'commit',
+    '-q',
+    '-m',
+    'nested',
+  ]);
+  const state = await loadState(path.join(home, 'runs'), failed.runId);
+  state.testSnapshot = tree;
+  await saveState(path.join(home, 'runs'), state);
+  const response = await resumeRun(failed.runId, {
+    queryFn: workingFake(),
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved', response.error);
+  await assert.rejects(readFile(path.join(worktree, 'artifact.txt')), {
+    code: 'ENOENT',
+  });
+  await assert.rejects(
+    readFile(path.join(worktree, 'nested', '.git', 'HEAD')),
+    {
+      code: 'ENOENT',
+    },
+  );
+  const files = await git(worktree, [
+    'show',
+    '--name-only',
+    '--format=',
+    response.commit!,
+  ]);
+  assert.deepEqual(files.trim().split('\n'), ['hello.txt']);
+  const saved = await loadState(path.join(home, 'runs'), failed.runId);
+  assert.equal(saved.testSnapshot, undefined);
 });

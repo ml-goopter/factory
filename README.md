@@ -133,7 +133,9 @@ factory's root.
   review agent is the only gate.
 - `fix` runs before `command`. `when` limits a check to change sets that
   touch a matching file. `timeoutMs` defaults to 300000. `env` adds
-  environment variables.
+  environment variables. A command that runs past its timeout gets SIGTERM
+  on its process group, up to 30 seconds to exit, then SIGKILL; it is
+  reported with exit code 124 and `timed out after <ms>ms`.
 - Checks also get `FACTORY_WORKTREE`, `FACTORY_BASE_REF` (the commit the
   branch started from), `FACTORY_ROUND` and `FACTORY_CHANGED_FILES` (a file
   with one changed path per line).
@@ -203,9 +205,13 @@ the template, when a suite is invalid and nothing ran),
 and the reviewer sees it with the other check outcomes.
 
 A test command must not change the worktree. factory snapshots the
-worktree before the command and restores it afterwards. If the command
-changed anything, the gate fails with `Test command changed the worktree:`
-followed by the paths.
+worktree before the command and restores it afterwards (untracked files
+and nested git repositories the command created are removed; gitignored
+files are left alone). If the command changed anything, the gate fails
+with `Test command changed the worktree:` followed by the paths. While a
+gate or `run_tests` command runs, the snapshot is saved in `state.json`
+as `testSnapshot`; if the process stops before the restore, `factory
+resume` restores the worktree to it before going on.
 
 **Environment.** The test command gets everything a check gets
 (`FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND`, and for the gate
@@ -409,8 +415,9 @@ already exists`, or with `Error: Run <runId> is already running` while the
 first run is still in setup and has no `state.json` yet.
 
 The lock is removed when the process exits. On SIGTERM or SIGINT the
-process kills the setup, fix and check commands it started, removes the
-lock and exits with code 130. Nothing writes `state.json` or `response.json`
+process stops the setup, fix, check and test commands it started (SIGTERM
+to each process group, up to 30 seconds to exit, then SIGKILL), removes
+the lock and exits with code 130. Nothing writes `state.json` or `response.json`
 then, so the run stays at its last saved step and can be resumed.
 
 ## MCP server
@@ -538,8 +545,9 @@ only when they use the same `FACTORY_HOME`, and are not limited by it.
 
 `cancel_pipeline` stops the run now, like a crash. It writes
 `runs/<runId>/cancelled.json` and sends SIGTERM to the run's process group,
-then returns without waiting. The run process kills its setup, fix and
-check commands, removes its lock and exits with code 130. For runs started
+then returns without waiting. The run process stops its setup, fix, check
+and test commands (SIGTERM, up to 30 seconds, then SIGKILL), removes its
+lock and exits with code 130. For runs started
 by the MCP server the agent process gets the SIGTERM directly; for runs
 started by hand the SDK stops its agent process when the CLI exits. A run
 that has not taken its lock yet is signalled through the process recorded

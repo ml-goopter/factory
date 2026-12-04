@@ -146,7 +146,9 @@ function withNotes(notes: string[], output: string): string {
   return notes.map(note => `${note}\n`).join('') + output;
 }
 
-async function restoreWorktree(
+export type SnapshotRecorder = (tree: string | undefined) => Promise<void>;
+
+export async function restoreWorktree(
   worktreePath: string,
   tree: string,
 ): Promise<string[]> {
@@ -163,7 +165,7 @@ async function restoreWorktree(
   if (paths.length > 0) {
     await git(worktreePath, ['read-tree', tree]);
     await git(worktreePath, ['checkout-index', '-a', '-f']);
-    await git(worktreePath, ['clean', '-fd']);
+    await git(worktreePath, ['clean', '-ffd']);
   }
   return paths;
 }
@@ -171,11 +173,14 @@ async function restoreWorktree(
 export async function keepWorktree<T>(
   worktreePath: string,
   run: () => Promise<T>,
+  snapshot?: SnapshotRecorder,
 ): Promise<{result: T; changed: string[]}> {
   await git(worktreePath, ['add', '-A']);
   const tree = (await git(worktreePath, ['write-tree'])).trim();
+  await snapshot?.(tree);
   const result = await run();
   const changed = await restoreWorktree(worktreePath, tree);
+  await snapshot?.(undefined);
   return {result, changed};
 }
 
@@ -184,6 +189,7 @@ async function runTestGate(
   tests: TestGate,
   changes: ChangeSet,
   listFile: string,
+  snapshot?: SnapshotRecorder,
 ): Promise<StaticCheckOutcome | undefined> {
   const {suites, notes} = gateSuites(tests, changes, req.scope);
   if (suites.length === 0) {
@@ -199,18 +205,21 @@ async function runTestGate(
       durationMs: 0,
     };
   }
-  const {result: outcome, changed} = await keepWorktree(req.worktreePath, () =>
-    runCommand(
-      'tests',
-      fillTestCommand(tests.spec, suites),
-      req.worktreePath,
-      {
-        ...baseEnv(),
-        ...tests.spec.env,
-        ...testVars({...req, runId: tests.runId}, listFile),
-      },
-      tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
-    ),
+  const {result: outcome, changed} = await keepWorktree(
+    req.worktreePath,
+    () =>
+      runCommand(
+        'tests',
+        fillTestCommand(tests.spec, suites),
+        req.worktreePath,
+        {
+          ...baseEnv(),
+          ...tests.spec.env,
+          ...testVars({...req, runId: tests.runId}, listFile),
+        },
+        tests.spec.timeoutMs ?? DEFAULT_TEST_TIMEOUT_MS,
+      ),
+    snapshot,
   );
   outcome.outputTail = withNotes(notes, outcome.outputTail);
   if (changed.length > 0) {
@@ -249,6 +258,7 @@ export async function runSetup(
 
 export async function runStaticCheck(
   req: StaticCheckRequest,
+  opts: {snapshot?: SnapshotRecorder} = {},
 ): Promise<StaticCheckResponse> {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'factory-check-'));
   const listFile = path.join(dir, 'changed-files');
@@ -303,7 +313,13 @@ export async function runStaticCheck(
       outcomes.push(scopeOutcome(changes.outOfScope));
     }
     if (req.tests && outcomes.every(outcome => outcome.exitCode === 0)) {
-      const tests = await runTestGate(req, req.tests, changes, listFile);
+      const tests = await runTestGate(
+        req,
+        req.tests,
+        changes,
+        listFile,
+        opts.snapshot,
+      );
       if (tests) {
         outcomes.push(tests);
       }

@@ -16,6 +16,7 @@ import {
   implementationTestsPrompt,
   renderImplementationPrompt,
 } from './prompts.js';
+import type {SnapshotRecorder} from './static-check.js';
 import {RUN_TESTS_TOOL, createTestRunner, testToolServer} from './test-tool.js';
 
 const IMPLEMENTATION_TOOLS = ['Read', 'Edit', 'Write', 'Bash', 'Glob', 'Grep'];
@@ -34,6 +35,7 @@ export async function runImplementation(
       baseRef: string;
       env: Record<string, string>;
       record: (run: AgentTestRun) => Promise<void>;
+      snapshot?: SnapshotRecorder;
     };
   },
 ): Promise<AgentCall<ImplementationRequest, ImplementationResponse>> {
