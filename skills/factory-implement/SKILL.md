@@ -63,7 +63,7 @@ If it fails with `repo.path is a factory worktree; use the main checkout (<main>
 - `exists` is false: draft a profile (below). It is new.
 - `exists` with `error`: show the error, and draft a corrected profile from the current one and the build files. It is changed.
 
-A profile is `{"setup": ["<command>"], "checks": [<check>], "tests": <tests>}`; `setup` and `tests` are optional. Each check is `{"name": "<name>", "command": "<command>"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. `tests` is `{"command": "<command with {suites} once>", "suitePattern": "<regex>"}` with optional `item` (default `{suite}`), `join` (default `,`), `timeoutMs` (default 900000) and `env`. No other keys.
+A profile is `{"setup": ["<command>"], "checks": [<check>], "tests": <tests>}`; `setup` and `tests` are optional. Each check is `{"name": "<name>", "command": "<command>"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. `tests` is `{"command": "<command with {suites} once>", "suitePattern": "<regex>"}` with optional `item` (default `{suite}`), `join` (default `,`), `timeoutMs` (default 900000, a positive integer of at most 2147423647) and `env`. No other keys.
 
 To draft one, read the repo's build files: `package.json` scripts, `pyproject.toml`, `Makefile`, `Cargo.toml`, `go.mod`, lockfiles.
 

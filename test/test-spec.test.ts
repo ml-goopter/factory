@@ -64,6 +64,18 @@ void test('refuses suites with unsafe characters', () => {
     'a b',
     'a\nb',
     'a'.repeat(201),
+    'a`id`',
+    'a|b',
+    'a&b',
+    'a>b',
+    'a<b',
+    'a*',
+    'a?',
+    'a{b',
+    'a}b',
+    'a{suite}b',
+    '-x',
+    '--help',
   ]) {
     const result = validateSuites(open, [suite]);
     assert.equal(result.ok, false, JSON.stringify(suite));
@@ -106,4 +118,13 @@ void test('fills suites literally without replacement patterns', () => {
     fillTestCommand({...plainSpec, item: '[{suite}]'}, ["$&$'"]),
     "run [$&$']",
   );
+});
+
+void test('refuses a suite that starts with a dash', () => {
+  const result = validateSuites(plainSpec, ['-rf']);
+  assert.deepEqual(result, {
+    ok: false,
+    error: 'test suite "-rf" must not start with -',
+  });
+  assert.deepEqual(validateSuites(plainSpec, ['a-b']), {ok: true});
 });

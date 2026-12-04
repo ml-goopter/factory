@@ -36,6 +36,7 @@ import {
   saveState,
 } from './run-store.js';
 import {runSetup} from './static-check.js';
+import {validateSuites} from './test-spec.js';
 
 export interface PipelineDeps {
   queryFn: QueryFn;
@@ -54,6 +55,11 @@ function messageOf(error: unknown): string {
 function resolveTests(task: Task, profile: RepoProfile): TestSpec | undefined {
   if (task.tests && !profile.tests) {
     throw new Error('Task has tests but the repo profile has no tests command');
+  }
+  const suites = task.tests?.suites ?? [];
+  if (profile.tests && suites.length > 0) {
+    const valid = validateSuites(profile.tests, suites);
+    if (!valid.ok) throw new Error(`Task tests: ${valid.error}`);
   }
   return profile.tests;
 }

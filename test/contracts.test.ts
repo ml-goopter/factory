@@ -175,6 +175,17 @@ void test('repo profile accepts a test spec', () => {
   assert.equal(result.success, true);
 });
 
+void test('test spec timeoutMs must be a positive integer within the timer range', () => {
+  for (const timeoutMs of [0, -1, 1.5, 2147423648]) {
+    const result = TestSpecSchema.safeParse({...validSpec, timeoutMs});
+    assert.equal(result.success, false, String(timeoutMs));
+  }
+  for (const timeoutMs of [1, 2147423647]) {
+    const result = TestSpecSchema.safeParse({...validSpec, timeoutMs});
+    assert.equal(result.success, true, String(timeoutMs));
+  }
+});
+
 const validImplementationResponse = {
   status: 'complete',
   summary: 's',

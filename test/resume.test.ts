@@ -404,3 +404,38 @@ void test('resume refuses a task with tests once the profile drops its tests com
   );
   assert.equal(working.calls.length, 0);
 });
+
+void test('resume refuses task suites the profile pattern no longer matches', async () => {
+  const {repo, home} = await setup();
+  const profile = path.join(await realpath(repo), '.factory.json');
+  const checks = [{name: 'no-bad', command: 'test ! -f bad.txt', fix: 'true'}];
+  const tests = {command: 'echo {suites}', suitePattern: '[a-z_]+'};
+  await writeFile(profile, JSON.stringify({checks, tests}));
+  const req = request(repo);
+  req.task.tests = {suites: ['greet_suite']};
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(req, {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  await writeFile(
+    profile,
+    JSON.stringify({checks, tests: {...tests, suitePattern: '[0-9]+'}}),
+  );
+  const working = workingFake();
+  const refused = await resumeRun(failed.runId, {
+    queryFn: working,
+    factoryHome: home,
+  });
+  assert.equal(refused.outcome, 'error');
+  assert.equal(
+    refused.error,
+    'Task tests: test suite "greet_suite" does not match [0-9]+',
+  );
+  assert.equal(working.calls.length, 0);
+});

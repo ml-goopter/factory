@@ -27,6 +27,12 @@ export function validateSuites(
         error: `test suite ${JSON.stringify(suite)} is longer than ${MAX_SUITE_LENGTH} characters`,
       };
     }
+    if (suite.startsWith('-')) {
+      return {
+        ok: false,
+        error: `test suite ${JSON.stringify(suite)} must not start with -`,
+      };
+    }
     if (!SAFE_SUITE.test(suite)) {
       return {
         ok: false,

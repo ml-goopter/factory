@@ -170,18 +170,21 @@ run, named by `FACTORY_RUN_SLOT`. Replace `<goopter_odoo_docker>` and
 - `item` is how one suite is written in the slot, with `{suite}` as its
   placeholder. Default `{suite}`.
 - `join` joins the filled items. Default `,`.
-- `timeoutMs` defaults to 900000 (15 minutes).
+- `timeoutMs` defaults to 900000 (15 minutes). It must be a positive
+  integer of at most 2147423647.
 - `env` adds environment variables.
 
 Every suite, from the task or the agent, must match `suitePattern`, use
-only the characters `A-Za-z0-9_@./:=+-`, and be at most 200 characters
-long; a run of the command takes 1 to 20 suites. Anything else is refused
-with the reason.
+only the characters `A-Za-z0-9_@./:=+-`, not start with `-`, and be at
+most 200 characters long; a run of the command takes 1 to 20 suites.
+Anything else is refused with the reason.
 
 A task lists the suites the gate runs in `task.tests.suites` (see
 [Request file](#request-file)). A task with `tests` in a repo whose profile
 has none fails at setup with
-`Task has tests but the repo profile has no tests command`.
+`Task has tests but the repo profile has no tests command`. The task's
+suites are validated at setup and again on resume; an invalid one ends the
+run with `error` `Task tests: <reason>` before any agent runs.
 
 **The gate.** The check step runs fix commands, collects the change set,
 runs the static checks and the scope check, and only if all of them pass,

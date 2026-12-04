@@ -1104,6 +1104,34 @@ void test('a task with tests in a repo without a tests command ends at setup', a
   assert.equal(await exists(path.join(home, 'work', response.runId)), false);
 });
 
+void test('a task with an invalid test suite ends at setup', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  const fake = fakeQuery(() => implemented());
+  const req = testsRequest(repo);
+  req.task.tests = {suites: ['greet_suite', 'Bad1']};
+  const response = await runPipeline(req, {queryFn: fake, factoryHome: home});
+  assert.equal(response.outcome, 'error');
+  assert.equal(
+    response.error,
+    'Task tests: test suite "Bad1" does not match [a-z_]+',
+  );
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(home, 'work', response.runId)), false);
+});
+
+void test('a task with empty test suites starts', async () => {
+  const {repo, home} = await setup(TESTS_PROFILE);
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const req = testsRequest(repo);
+  req.task.tests = {suites: []};
+  const response = await runPipeline(req, {queryFn: fake, factoryHome: home});
+  assert.equal(response.outcome, 'approved');
+});
+
 void test('approves when the repo tests pass in the gate', async () => {
   const {repo, home} = await setup(TESTS_PROFILE);
   const fake = fakeQuery(async call => {

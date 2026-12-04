@@ -51,7 +51,7 @@ export const TestSpecSchema = z
     ),
     item: z.string().optional(),
     join: z.string().optional(),
-    timeoutMs: z.number().optional(),
+    timeoutMs: z.number().int().positive().max(2147423647).optional(),
     env: z.record(z.string(), z.string()).optional(),
   })
   .strict();
