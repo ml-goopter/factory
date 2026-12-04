@@ -399,7 +399,7 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   those copies, so editing or deleting the originals after the run started
   changes nothing. A resume ends the run with `error`
   `Run copy missing: <path>` when the prompt copy is missing, or when
-  `skills/<name>/SKILL.md` is missing for any skill the run lists.
+  `skills/<name>/SKILL.md` is missing for any skill in the run's copy.
 
 The checks refuse a request with one of these errors (`<p>` is the path as
 given, `<name>` the skill folder):
@@ -419,9 +419,10 @@ given, `<name>` the skill folder):
 - `implementation.skillsDir: <name>/SKILL.md frontmatter name is <found>, expected <name>`
   (`<found>` is `missing` when the frontmatter has no `name` or an empty one)
 - `implementation.skillsDir: <name> links outside its folder: <entry>`
+  (`<entry>` is the link's path relative to the skill folder)
 - `implementation.skillsDir is larger than 10485760 bytes`
-- `implementation.skillsDir: <name> could not be copied: <code>` (setup
-  only, when the copy itself fails)
+- `implementation.skillsDir: <name> could not be copied: <code>` (from the
+  checks when an entry cannot be read, or at setup when the copy fails)
 
 ## Commands
 
