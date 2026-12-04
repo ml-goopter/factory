@@ -1,9 +1,10 @@
-import {mkdir} from 'node:fs/promises';
+import {existsSync} from 'node:fs';
+import {mkdir, rm} from 'node:fs/promises';
 import path from 'node:path';
 
 import {AgentRunError} from './agent.js';
 import type {QueryFn} from './agent.js';
-import {copyCallerFiles, loadCallerFiles} from './caller-files.js';
+import {callerDir, copyCallerFiles, loadCallerFiles} from './caller-files.js';
 import {PipelineRequestSchema} from './contracts.js';
 import type {
   PipelineRequest,
@@ -77,14 +78,17 @@ async function prepare(
     const root = await requireUsableRepoRoot(repo.path, factoryHome);
     const profile = await loadRepoProfile(root);
     resolveTests(task, profile);
-    const runPath = runDir(runsDir, state.runId);
-    await mkdir(runPath, {recursive: true});
-    await copyCallerFiles(state.request, runPath);
     state.baseCommit = await resolveCommit(root, repo.baseRef);
     const branch = branchName(task);
     if (await branchExists(root, branch)) {
       return `Branch ${branch} already exists. Remove its worktree (git -C ${repo.path} worktree remove --force <path>), then delete the branch (git -C ${repo.path} branch -D ${branch}), or use a new task id.`;
     }
+    const runPath = runDir(runsDir, state.runId);
+    await mkdir(runPath, {recursive: true});
+    if (!existsSync(path.join(runPath, 'state.json'))) {
+      await rm(callerDir(runPath), {recursive: true, force: true});
+    }
+    await copyCallerFiles(state.request, runPath);
     await createWorktree(root, state.baseCommit, branch, state.worktreePath);
     const outcomes = await runSetup(state.worktreePath, profile.setup ?? []);
     const failed = outcomes.find(outcome => outcome.exitCode !== 0);

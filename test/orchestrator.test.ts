@@ -1454,3 +1454,84 @@ void test('a skills folder with a mismatched name ends the run at setup', async 
     false,
   );
 });
+
+void test('a missing base ref leaves no caller copy', async () => {
+  const {repo, home} = await setup();
+  const {systemPromptFile, skillsDir} = await callerFixtures();
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {
+      ...request(repo),
+      repo: {path: repo, baseRef: 'nope'},
+      implementation: {systemPromptFile, skillsDir},
+    },
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.error, 'Base ref nope not found');
+  assert.equal(
+    await exists(path.join(home, 'runs', response.runId, 'caller')),
+    false,
+  );
+});
+
+void test('an existing factory branch leaves no caller copy', async () => {
+  const {repo, home} = await setup();
+  await git(repo, ['branch', 'factory/greet']);
+  const {systemPromptFile, skillsDir} = await callerFixtures();
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), implementation: {systemPromptFile, skillsDir}},
+    {queryFn: fake, factoryHome: home},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.ok(response.error?.startsWith('Branch factory/greet already exists'));
+  assert.equal(
+    await exists(path.join(home, 'runs', response.runId, 'caller')),
+    false,
+  );
+});
+
+void test('a stale caller copy with no state.json is replaced', async () => {
+  const {repo, home} = await setup();
+  const {systemPromptFile, skillsDir, text} = await callerFixtures();
+  const runId = '20261204T120000-abcdef';
+  const caller = path.join(home, 'runs', runId, 'caller');
+  await mkdir(path.join(caller, 'stale'), {recursive: true});
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(
+    {...request(repo), implementation: {systemPromptFile, skillsDir}},
+    {queryFn: fake, factoryHome: home},
+    {runId},
+  );
+  assert.equal(response.outcome, 'approved');
+  assert.equal(await exists(path.join(caller, 'stale')), false);
+  assert.equal(
+    await readFile(path.join(caller, 'system-prompt.md'), 'utf8'),
+    text,
+  );
+});
+
+void test('a caller copy next to a state.json is refused', async () => {
+  const {repo, home} = await setup();
+  const {systemPromptFile, skillsDir} = await callerFixtures();
+  const runId = '20261204T120000-fedcba';
+  const runPath = path.join(home, 'runs', runId);
+  const caller = path.join(runPath, 'caller');
+  await mkdir(path.join(caller, 'keep'), {recursive: true});
+  await writeFile(path.join(runPath, 'state.json'), '{}');
+  const fake = fakeQuery(() => implemented());
+  const response = await runPipeline(
+    {...request(repo), implementation: {systemPromptFile, skillsDir}},
+    {queryFn: fake, factoryHome: home},
+    {runId},
+  );
+  assert.equal(response.outcome, 'error');
+  assert.equal(response.error, `Run copy exists: ${caller}`);
+  assert.equal(fake.calls.length, 0);
+  assert.equal(await exists(path.join(caller, 'keep')), true);
+  assert.equal(await exists(path.join(home, 'work', runId)), false);
+});

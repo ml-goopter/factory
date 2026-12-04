@@ -314,6 +314,10 @@ export async function copyCallerFiles(
     await rename(temp, callerDir(runPath));
   } catch (error) {
     await rm(temp, {recursive: true, force: true});
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTEMPTY' || code === 'EEXIST') {
+      throw new Error(`Run copy exists: ${callerDir(runPath)}`);
+    }
     throw error;
   }
 }

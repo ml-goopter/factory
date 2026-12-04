@@ -401,12 +401,16 @@ prompt and skills. Either key may be left out. The reviewer never gets them.
   `caller:<name>`. Only those skills are enabled, and the agent gets the
   `Skill` tool only when the run has them.
 - `start_pipeline` and `factory run` check both paths before they make a
-  run folder, and setup checks them again. Setup checks everything before
-  it writes anything, then copies them into `runs/<runId>/caller/` before
-  the worktree is made. The copy is atomic: it is written to a temporary
-  folder and renamed into place, so a failed copy leaves no `caller/`
-  folder. Every implementation call, resumed ones included, reads only
-  those copies, so editing or deleting the originals after the run started
+  run folder, and setup checks them again. Setup checks the repo, the base
+  ref and the branch first, so a run that fails those checks leaves no
+  `caller/` folder; it then checks the caller files before it writes
+  anything and copies them into `runs/<runId>/caller/` before the worktree
+  is made. The copy is atomic: it is written to a temporary folder and
+  renamed into place, so a failed copy leaves no `caller/` folder. A
+  `caller/` folder left by an earlier attempt that has no `state.json` is
+  removed first; next to a `state.json` it is kept and the run ends with
+  `error` `Run copy exists: <path>`. Every implementation call, resumed
+  ones included, reads only those copies, so editing or deleting the originals after the run started
   changes nothing. A resume ends the run with `error`
   `Run copy missing: <path>` when the prompt copy is missing, or when
   `skills/<name>/SKILL.md` is missing for any skill in the run's copy.

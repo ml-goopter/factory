@@ -281,7 +281,9 @@ void test('a skill linked to the run folder is refused without leftovers', async
 void test('an existing caller folder is not replaced', async () => {
   const {skillsDir, runPath} = await fixture();
   await mkdir(path.join(runPath, 'caller', 'keep'), {recursive: true});
-  await assert.rejects(copyCallerFiles(requestWith({skillsDir}), runPath));
+  await assert.rejects(copyCallerFiles(requestWith({skillsDir}), runPath), {
+    message: `Run copy exists: ${path.join(runPath, 'caller')}`,
+  });
   assert.deepEqual(await readdir(runPath), ['caller']);
   assert.deepEqual(await readdir(path.join(runPath, 'caller')), ['keep']);
 });
