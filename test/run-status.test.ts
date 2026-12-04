@@ -401,3 +401,106 @@ void test('countLiveRuns counts a live spawned.json and a run with both once', a
     releaseRunLockSync(runsDir, ID_B);
   }
 });
+
+function checkStep(
+  round: number,
+  outcomes: RunState['rounds'][number]['staticCheck']['response']['outcomes'],
+) {
+  return {
+    request: {
+      worktreePath: '/tmp/work',
+      baseRef: 'main',
+      round,
+      checks: [],
+      scope: {include: ['src/**']},
+    },
+    response: {
+      passed: outcomes.every(outcome => outcome.exitCode === 0),
+      changes: {files: [], diff: '', outOfScope: []},
+      outcomes,
+    },
+  };
+}
+
+function outcome(name: string, exitCode: number, durationMs: number) {
+  return {name, command: name, exitCode, outputTail: '', durationMs};
+}
+
+function sampleRound(
+  round: number,
+  outcomes: RunState['rounds'][number]['staticCheck']['response']['outcomes'],
+): RunState['rounds'][number] {
+  return {
+    round,
+    implementation: {
+      request: {
+        task: sampleRequest().task,
+        round,
+        findingsToAddress: [],
+        failedChecks: [],
+      },
+      response: {
+        status: 'complete',
+        summary: 'done',
+        responses: [],
+        testsRun: [],
+        blockers: [],
+      },
+      sessionId: 's1',
+      costUsd: 0.5,
+    },
+    staticCheck: checkStep(round, outcomes),
+  };
+}
+
+void test('lastTests reports the latest check step with a tests outcome', async () => {
+  const runsDir = await tempRunsDir();
+  const first = sampleRound(1, [
+    outcome('lint', 0, 10),
+    outcome('tests', 1, 4000),
+  ]);
+  const second = sampleRound(2, [outcome('lint', 0, 10)]);
+  second.staticRetry = {
+    implementation: second.implementation,
+    staticCheck: checkStep(2, [
+      outcome('lint', 0, 10),
+      outcome('tests', 0, 5000),
+    ]),
+  };
+  const third = sampleRound(3, [outcome('lint', 1, 10)]);
+  await put(runsDir, ID_A, 'state.json', {
+    ...sampleState(ID_A, 'review'),
+    rounds: [first, second, third],
+  });
+  const stopped = await readRunStatus(runsDir, ID_A);
+  assert.deepEqual(stopped.lastTests, {
+    round: 2,
+    passed: true,
+    durationMs: 5000,
+  });
+  await put(runsDir, ID_B, 'state.json', {
+    ...sampleState(ID_B, 'done'),
+    rounds: [first],
+  });
+  await put(runsDir, ID_B, 'response.json', {
+    ...sampleResponse(ID_B, 'max_rounds'),
+    rounds: [first],
+  });
+  const finished = await readRunStatus(runsDir, ID_B);
+  assert.deepEqual(finished.lastTests, {
+    round: 1,
+    passed: false,
+    durationMs: 4000,
+  });
+});
+
+void test('lastTests is absent when no check step ran tests', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'state.json', {
+    ...sampleState(ID_A, 'review'),
+    rounds: [sampleRound(1, [outcome('lint', 0, 10)])],
+  });
+  const status = await readRunStatus(runsDir, ID_A);
+  assert.equal(status.lastTests, undefined);
+  assert.ok(!('lastTests' in status));
+});

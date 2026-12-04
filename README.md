@@ -11,8 +11,11 @@ Each round:
    the scope changed, no check command runs and the step fails. Otherwise the
    static checks from the repo profile run in the worktree, fix commands
    first. If the scope or a check fails, the implementation agent gets one
-   free retry in the same round. If the checks pass but the worktree has no
-   changes, the run ends with `error` (`implementation made no changes`).
+   free retry in the same round. When the repo profile has `tests` and the
+   static checks and the scope check pass, the test gate runs next (see
+   [Tests](#tests)); a failed gate counts as a failed check. If the checks
+   pass but the worktree has no changes, the run ends with `error`
+   (`implementation made no changes`).
 3. A read-only review agent reviews the diff and reports findings. Blocking
    findings go back to the implementation agent in the next round. Nits never
    go back; they are listed in the response.
@@ -49,6 +52,10 @@ worktree still matches the diff the static check saw. The run stops with
 - Setup, fix and check commands run unsandboxed in the worktree. Fix and
   check commands run only when every changed file git sees is inside the
   task scope, but an in-scope change to a file a check executes still runs.
+- The test command from the profile's `tests` runs unsandboxed in the
+  worktree, for the gate and for the implementation agent's `run_tests`
+  calls. The agent only names suites; factory validates them before
+  filling the command.
 
 ### Accepted risk
 
@@ -58,6 +65,14 @@ outside `node_modules/.bin`. The scope check and the three worktree guards
 before the commit) see only what git shows, so they miss these edits.
 Setup, fix and check commands run outside the sandbox and may load that
 code. This risk is accepted, not guarded.
+
+A test command that runs on the host (for example `npm test`) runs code the
+implementation agent wrote, outside the sandbox: through `run_tests` while
+the agent works, and through the test gate. The command comes only from the
+protected profile, so each repo opts in by adding `tests` to its
+`.factory.json`. A command that runs the tests in a container (as the Odoo
+example below does) keeps that code in the container. This risk is
+accepted, not guarded.
 
 ## Setup
 
@@ -85,8 +100,8 @@ factory's root.
 }
 ```
 
-- Only `setup` and `checks` are allowed; any other key makes the profile
-  invalid.
+- Only `setup`, `checks` and `tests` are allowed; any other key makes the
+  profile invalid. `tests` is described under [Tests](#tests).
 - A run reads `.factory.json` at the real path of the repository root
   (`<root>/.factory.json`, symlinks resolved) from disk, as the checkout
   has it, at setup and again on every resume. It never reads the copy in
@@ -122,6 +137,96 @@ factory's root.
   check that writes a file git does not ignore changes the worktree, and the
   worktree guards then fire on every run.
 
+### Tests
+
+`tests` in the profile says how the repo's tests run. It is the only source
+of a test command: a task names suites, never a command. A repo without
+`tests` has no test gate and no `run_tests` tool.
+
+```json
+{
+  "checks": [],
+  "tests": {
+    "command": "<goopter_odoo_docker>/run-worktree-tests.sh --addons-dir \"$FACTORY_WORKTREE\" --slot \"$FACTORY_RUN_SLOT\" --modules <modules> --tags '{suites}'",
+    "suitePattern": "^@[a-z0-9_]+/[A-Za-z0-9_./-]+$",
+    "item": "web:WebSuite.test_unit_desktop[{suite}]"
+  }
+}
+```
+
+This is the Odoo example: Hoot suites run in an isolated Docker stack per
+run, named by `FACTORY_RUN_SLOT`. Replace `<goopter_odoo_docker>` and
+`<modules>` with the runner's path and the modules to install.
+
+- `command` must contain `{suites}` exactly once. factory puts the filled
+  suites there.
+- `suitePattern` is a regular expression every suite must fully match. It
+  must compile.
+- `item` is how one suite is written in the slot, with `{suite}` as its
+  placeholder. Default `{suite}`.
+- `join` joins the filled items. Default `,`.
+- `timeoutMs` defaults to 900000 (15 minutes).
+- `env` adds environment variables.
+
+Every suite, from the task or the agent, must match `suitePattern`, use
+only the characters `A-Za-z0-9_@./:=+-`, and be at most 200 characters
+long; a run of the command takes 1 to 20 suites. Anything else is refused
+with the reason.
+
+A task lists the suites the gate runs in `task.tests.suites` (see
+[Request file](#request-file)). A task with `tests` in a repo whose profile
+has none fails at setup with
+`Task has tests but the repo profile has no tests command`.
+
+**The gate.** The check step runs fix commands, collects the change set,
+runs the static checks and the scope check, and only if all of them pass,
+the test command once, named `tests`. The gated suites are the task's
+suites plus the suites the implementation agent lists in `testSuites` (each
+with its test file), without duplicates. An agent suite is gated only if
+its file is in the run's change set and inside the task scope; a dropped
+suite is listed at the top of the gate's output as
+`Not gated: <suite> (<file> not changed in scope)`. With no gated suites the
+gate is skipped and the step has no `tests` outcome. Any non-zero exit,
+timeout or invalid suite fails the gate, which then goes back to the
+implementation agent in `failedChecks` like a failed static check (on the
+retry after review, the run goes to the decision like any failed check).
+The `tests` outcome, with the command as run, is in the step's outcomes,
+and the reviewer sees it with the other check outcomes.
+
+A test command must not change the worktree. factory snapshots the
+worktree before the command and restores it afterwards. If the command
+changed anything, the gate fails with `Test command changed the worktree:`
+followed by the paths.
+
+**Environment.** The test command gets everything a check gets
+(`FACTORY_WORKTREE`, `FACTORY_BASE_REF`, `FACTORY_ROUND`, and for the gate
+`FACTORY_CHANGED_FILES`), plus `FACTORY_RUN_ID` and `FACTORY_RUN_SLOT`:
+`factory_` and the run ID lowercased, with every character outside
+`a-z0-9_` turned into `_` (for example `factory_20261204t182457_b95c82`).
+It is usable as a Compose project name and a database name. These
+`FACTORY_*` variables win over the same names in `env`.
+
+**`run_tests`.** When the profile has `tests`, the implementation agent
+gets a `run_tests` tool that takes `{suites}` (1 to 20, validated as
+above), fills the command and runs it outside the sandbox in the worktree
+with the same environment, minus `FACTORY_CHANGED_FILES`. It returns
+`{exitCode, passed, outputTail, durationMs}`; a refused input returns the
+reason as a tool error.
+
+- One test run at a time per factory run; a second call waits for the
+  first.
+- At most 10 calls per implementation call (the retry after a failed check
+  in the same round is a second call); the 11th returns
+  `Test run limit reached for this round`. Refused calls do not count.
+- The tool call may last the test `timeoutMs` plus 60000 ms.
+- If the command changed the worktree, factory restores it and the output
+  starts with `Test command changed the worktree (reverted): <paths>`.
+- Each call is saved to `state.json` as it finishes and ends up in the
+  round as `agentTestRuns` (or in `staticRetry.agentTestRuns`): suites,
+  exit code, duration, the files changed at that moment, output tail and
+  time. The results go to the implementation agent only. They never count
+  toward approval and the reviewer does not see them.
+
 ### Profile protection
 
 Setup, fix and check commands run unsandboxed, so the agents must never
@@ -146,7 +251,8 @@ is an ordinary file.
       "a test covers hello()"
     ],
     "scope": {"include": ["src/**", "test/**"], "exclude": ["src/generated/**"]},
-    "context": "Optional notes for both agents."
+    "context": "Optional notes for both agents.",
+    "tests": {"suites": ["test/greet.test.ts"]}
   },
   "repo": {"path": "/Users/me/Src/myrepo", "baseRef": "main"},
   "limits": {"maxRounds": 3, "maxBudgetUsd": 10},
@@ -157,7 +263,9 @@ is an ordinary file.
 }
 ```
 
-`limits.maxRounds` is 1, 2 or 3. `maxBudgetUsd` and `models` are optional;
+`task.tests` is optional and needs `tests` in the repo profile (see
+[Tests](#tests)). `limits.maxRounds` is 1, 2 or 3. `maxBudgetUsd` and
+`models` are optional;
 the models above are the defaults. The branch `factory/<task.id>` must not
 exist yet in the repo.
 
@@ -337,8 +445,13 @@ Errors come back as MCP tool errors with a plain message.
   up through `pipeline_status` and `pipeline_result`. The output also has
   `waitCommand` (see below).
 - `pipeline_status({runId})` returns `{runId, status, step?, round?,
-  spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?}`.
+  spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?,
+  lastTests?}`.
   `openFindings` lists the open blocking findings and `nits` is a count.
+  `lastTests` is `{round, passed, durationMs}` from the latest check step
+  with a `tests` outcome (a round's retry before its first check), taken
+  from `response.json` when it exists, else `state.json`; it is absent
+  when no gate has run.
   `status` is decided in this order:
   1. `running`: the run lock is live, or the process the server started
      (`spawned.json`) is still alive with the same start time. `step` is

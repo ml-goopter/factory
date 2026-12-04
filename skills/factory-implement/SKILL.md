@@ -23,7 +23,7 @@ Use the user's words after the command, or what they point to (an issue, a plan 
 
 ## 3. Task
 
-Read enough of the repo to fill the task:
+Read enough of the repo to fill the task (fill `tests.suites` after step 4, when you know the profile):
 
 - `id`: a short kebab-case slug from the title, then `-` and 4 random hex digits (for example from `openssl rand -hex 2`), so the branch `factory/<id>` is new. Example: `add-greeting-3f9a`.
 - `title`: one line.
@@ -31,6 +31,7 @@ Read enough of the repo to fill the task:
 - `context`: links and notes the user gave, and anything from the repo both agents need. Leave it out when there is nothing.
 - `acceptanceCriteria`: concrete statements a reviewer can check.
 - `scope.include`: the narrowest globs that cover the change (source and its tests). Add `scope.exclude` only if needed. Never include `.factory.json` on purpose; factory refuses any change to it anyway.
+- `tests.suites`: only when the profile (step 4) has `tests`. Pick the existing test suites the change touches, each a full match of the profile's `tests.suitePattern`, at most 20. Leave `tests` out when none apply, or when the profile has no `tests` (factory refuses such a task with `Task has tests but the repo profile has no tests command`). A task never carries a test command; it comes only from the profile.
 - `limits.maxRounds`: 3 unless the user says otherwise (1, 2 or 3). `limits.maxBudgetUsd` only if the user gives one.
 - Leave `models` out, so factory's defaults apply.
 
@@ -44,7 +45,8 @@ The request has this shape:
     "goal": "...",
     "acceptanceCriteria": ["..."],
     "scope": {"include": ["src/**", "test/**"]},
-    "context": "..."
+    "context": "...",
+    "tests": {"suites": ["<suite>"]}
   },
   "repo": {"path": "<repo root>", "baseRef": "<branch or commit>"},
   "limits": {"maxRounds": 3}
@@ -61,14 +63,15 @@ If it fails with `repo.path is a factory worktree; use the main checkout (<main>
 - `exists` is false: draft a profile (below). It is new.
 - `exists` with `error`: show the error, and draft a corrected profile from the current one and the build files. It is changed.
 
-A profile is `{"setup": ["<command>"], "checks": [<check>]}`. Each check is `{"name": "<name>", "command": "<command>"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. No other keys.
+A profile is `{"setup": ["<command>"], "checks": [<check>], "tests": <tests>}`; `setup` and `tests` are optional. Each check is `{"name": "<name>", "command": "<command>"}` with optional `fix`, `when` (globs), `timeoutMs` and `env`. `tests` is `{"command": "<command with {suites} once>", "suitePattern": "<regex>"}` with optional `item` (default `{suite}`), `join` (default `,`), `timeoutMs` (default 900000) and `env`. No other keys.
 
 To draft one, read the repo's build files: `package.json` scripts, `pyproject.toml`, `Makefile`, `Cargo.toml`, `go.mod`, lockfiles.
 
 Prefer direct tool invocations (for example `npx eslint .`, `npx tsc --noEmit`, `ruff check .`) over package-script indirection (`npm run lint`) where possible, so the commands shown are the commands that run.
 
 - `setup`: the install commands that the static tools need, matching the lockfile (for example `npm ci`, `uv sync`). Setup runs outside the sandbox, and the agents have no network, so installs belong here.
-- `checks`: static checks only: type check, lint, format. Add a `fix` command where the tool has one (for example `npx eslint --fix`, `ruff format`). Tests are not static checks; never add test suites.
+- `checks`: static checks only: type check, lint, format. Add a `fix` command where the tool has one (for example `npx eslint --fix`, `ruff format`). Tests are not static checks; never add test suites to `checks`.
+- `tests`: only for a repo with a known test runner. Draft a `command` that runs the named suites, with `{suites}` where they go (for example `npx tsx --test {suites}` with `"join": " "`), and a `suitePattern` that matches only suite names (for example `"suitePattern": "^test/[A-Za-z0-9_./-]+\\.test\\.ts$"`). Leave `tests` out when there is no clear runner.
 - If the repo has no static tools, use `"checks": []`, and say plainly in the confirmation that no checks will run and the reviewer is the only gate.
 
 ## 5. Confirm
@@ -78,6 +81,8 @@ Show one block with:
 - the task fields: id, title, goal, acceptance criteria, scope, context, max rounds, budget if any;
 - the repo and base ref;
 - the profile's `setup` commands and `checks` (name and command, and `fix` when there is one), always. Setup runs outside the sandbox, so the user must see it every time. Mark the profile "(new)" or "(changed)" when you drafted it, with a line saying it will be saved to the `path` that `get_repo_profile` returned, uncommitted; otherwise mark it "(existing, unchanged)";
+- when the task has `tests.suites`: the suites, the test command with them filled in (each suite written as `item`, joined with `join`, in place of `{suites}`), and the line "The agent may add suites for test files it writes.";
+- when you drafted `tests` and its command runs on the host (not inside a container): the line "The agent will be able to run code it writes outside the sandbox through run_tests.";
 - when step 2 found uncommitted changes: a line saying they are not included in the run, which starts from the base commit.
 
 Then ask: "Start this run?"
@@ -107,6 +112,7 @@ Report:
 
 - the outcome (`approved`, `blocked`, `max_rounds`, `budget_exceeded`, `error`), with `error` when there is one;
 - the number of rounds and the total cost (`totalCostUsd`);
+- when the run had a test gate, per round: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none (static checks or scope failed first, or no suites were gated), and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - open findings, blocking first, each with its file and a one-line summary;
 - the nits count;
 - on `approved`: the branch and the commit;

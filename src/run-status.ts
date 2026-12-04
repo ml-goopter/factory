@@ -5,6 +5,7 @@ import type {
   Finding,
   PipelineOutcome,
   PipelineResponse,
+  Round,
   RunState,
 } from './contracts.js';
 import {readLiveLock, readLiveSpawned} from './run-lock.js';
@@ -31,6 +32,7 @@ export interface RunStatus {
   nits: number;
   resumable: boolean;
   logTail?: string;
+  lastTests?: {round: number; passed: boolean; durationMs: number};
 }
 
 export interface RunSummary {
@@ -98,23 +100,49 @@ async function readLogTail(file: string): Promise<string | undefined> {
   return lines.slice(-LOG_TAIL_LINES).join('\n');
 }
 
+function lastTests(rounds: Round[]): RunStatus['lastTests'] {
+  for (const round of [...rounds].reverse()) {
+    for (const step of [round.staticRetry?.staticCheck, round.staticCheck]) {
+      const tests = step?.response.outcomes.find(
+        outcome => outcome.name === 'tests',
+      );
+      if (tests) {
+        return {
+          round: round.round,
+          passed: tests.exitCode === 0,
+          durationMs: tests.durationMs,
+        };
+      }
+    }
+  }
+  return undefined;
+}
+
+function withLastTests(status: RunStatus, rounds: Round[]): RunStatus {
+  const tests = lastTests(rounds);
+  return tests ? {...status, lastTests: tests} : status;
+}
+
 function fromState(
   runId: string,
   status: RunStatusKind,
   state: RunState | undefined,
   resumable: boolean,
 ): RunStatus {
-  return {
-    runId,
-    status,
-    step: state?.step,
-    round: state?.round,
-    spentUsd: state?.spentUsd,
-    error: state?.error,
-    openFindings: state?.ledger.open ?? [],
-    nits: state?.ledger.nits.length ?? 0,
-    resumable,
-  };
+  return withLastTests(
+    {
+      runId,
+      status,
+      step: state?.step,
+      round: state?.round,
+      spentUsd: state?.spentUsd,
+      error: state?.error,
+      openFindings: state?.ledger.open ?? [],
+      nits: state?.ledger.nits.length ?? 0,
+      resumable,
+    },
+    state?.rounds ?? [],
+  );
 }
 
 async function isLive(runsDir: string, runId: string): Promise<boolean> {
@@ -142,18 +170,21 @@ export async function readRunStatus(
   const response = await optionalResponse(runsDir, runId);
   const state = await optionalState(runsDir, runId);
   if (response) {
-    return {
-      runId,
-      status: 'finished',
-      step: state?.step,
-      round: state?.round,
-      spentUsd: response.totalCostUsd,
-      outcome: response.outcome,
-      error: response.error,
-      openFindings: response.openFindings,
-      nits: response.nits.length,
-      resumable: state !== undefined && state.step !== 'done',
-    };
+    return withLastTests(
+      {
+        runId,
+        status: 'finished',
+        step: state?.step,
+        round: state?.round,
+        spentUsd: response.totalCostUsd,
+        outcome: response.outcome,
+        error: response.error,
+        openFindings: response.openFindings,
+        nits: response.nits.length,
+        resumable: state !== undefined && state.step !== 'done',
+      },
+      response.rounds,
+    );
   }
   if (state && state.step !== 'done') {
     const stateTime = await mtimeMs(path.join(dir, 'state.json'));

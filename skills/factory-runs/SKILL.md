@@ -21,8 +21,10 @@ Call `mcp__factory__list_runs` with `{}` (20 runs, newest first). Show a short t
 Report:
 
 - the status, and the step and round while it is `running`;
+- `lastTests` from the status when present: the round, passed or failed, and the duration;
 - the outcome (`approved`, `blocked`, `max_rounds`, `budget_exceeded`, `error`), with `error` when there is one;
 - the number of rounds and the cost (`totalCostUsd`, or `spentUsd` before the run finished);
+- when the run had a test gate, per round from the result: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none, and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - open findings, blocking first, each with its file and a one-line summary;
 - the nits count;
 - on `approved`: the branch and the commit;
