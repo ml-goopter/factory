@@ -29,6 +29,7 @@ import type {
   RepoProfile,
   ReviewAgentOutput,
 } from '../src/contracts.js';
+import {answerBlockedRun} from '../src/answer.js';
 import {NO_PROGRESS} from '../src/decide.js';
 import {git} from '../src/git.js';
 import {continueRun, resumeRun, runPipeline} from '../src/orchestrator.js';
@@ -686,6 +687,104 @@ void test('a static retry request carries guidance', async () => {
   ]);
   assert.ok(
     fake.calls.filter(c => !isReview(c))[1].prompt.includes('retry answer'),
+  );
+});
+
+void test('an answered no-progress stop can go on to approval', async () => {
+  const {repo, home} = await setup();
+  const stuck = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+    return implemented();
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: stuck,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'blocked');
+  assert.equal(first.error, NO_PROGRESS);
+  const runsDir = path.join(home, 'runs');
+  await answerBlockedRun(
+    runsDir,
+    first.runId,
+    'delete bad.txt and write hello.txt',
+    new Date('2026-12-07T00:00:00.000Z'),
+    'user',
+  );
+  const fixed = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await rm(path.join(call.options!.cwd!, 'bad.txt'), {force: true});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await resumeRun(first.runId, {
+    queryFn: fixed,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.error, undefined);
+  assert.equal('blockers' in response, false);
+  const round = response.rounds.find(r => r.round === 2);
+  assert.ok(round);
+  assert.deepEqual(round.implementation.request.guidance, [
+    'delete bad.txt and write hello.txt',
+  ]);
+  assert.deepEqual(
+    round.implementation.request.failedChecks.map(check => check.name),
+    ['no-bad'],
+  );
+  assert.equal(
+    fixed.calls.filter(c => !isReview(c))[0].options?.resume,
+    'impl-sess',
+  );
+});
+
+void test('a reopened run that stopped and resumes plainly keeps its answers', async () => {
+  const {repo, home} = await setup();
+  const blocked = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    return implemented({status: 'blocked', blockers: ['which name?']});
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: blocked,
+    factoryHome: home,
+  });
+  const runsDir = path.join(home, 'runs');
+  const at = new Date('2026-12-07T00:00:00.000Z');
+  await answerBlockedRun(runsDir, first.runId, 'hello.txt', at, 'user');
+  const killed = fakeQuery(() => {
+    throw new Error('process killed');
+  });
+  const stopped = await resumeRun(first.runId, {
+    queryFn: killed,
+    factoryHome: home,
+  });
+  assert.equal(stopped.outcome, 'error');
+  const state = await loadState(runsDir, first.runId);
+  assert.equal(state.step, 'implementation');
+  await assert.rejects(answerBlockedRun(runsDir, first.runId, 'again', at), {
+    message: `Run ${first.runId} did not stop as blocked`,
+  });
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await resumeRun(first.runId, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds.find(r => r.round === 2);
+  assert.ok(round?.review);
+  assert.deepEqual(round.implementation.request.guidance, ['hello.txt']);
+  assert.deepEqual(round.review.request.clarifications, ['hello.txt']);
+  assert.ok(
+    fake.calls.filter(c => !isReview(c))[0].prompt.includes('hello.txt'),
+  );
+  assert.deepEqual(
+    response.answers?.map(answer => answer.text),
+    ['hello.txt'],
   );
 });
 
