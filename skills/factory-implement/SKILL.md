@@ -151,7 +151,7 @@ git -C <repo> branch -D <branch>
 
 A `blocked` run can be continued with an answer. It keeps its worktree, branch, agent session and findings, and goes on with the next round; the answer reaches both agents.
 
-1. A no-progress stop (`blockers` empty or missing; `error` gives the no-progress text) always goes to the user: never answer it on your own. Show the user the `error` and the failed checks of the last round, ask what the agent should do differently, and use the user's words as the answer. A broken check or a missing setup dependency is not fixed by an answer; say so, and the user may decline.
+1. A no-progress stop (`error` starts with `No progress:`) always goes to the user: never answer it on your own. Show the user the `error` and the failed checks of the last round, ask what the agent should do differently, and use the user's words as the answer. A broken check or a missing setup dependency is not fixed by an answer; say so, and the user may decline.
 2. Otherwise read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
 3. You may answer on your own at most once per run. If the result's `answers` already holds one with `by` `session`, the run has blocked again after your own answer: do not answer again. Show the user the new blockers and your earlier answer, and ask for the answer.
 4. Otherwise, if every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. If not, show the blockers to the user, ask for the answer, and use the user's words as the answer.
