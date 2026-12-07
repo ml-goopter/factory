@@ -89,7 +89,8 @@ session's repo (the git root, on the current branch):
   repo settles them, else asks you, then continues the run with the answer
   and says who answered. It answers on its own at most once per run: if
   the run blocks again after its own answer, it shows you the new blockers
-  and its earlier answer and asks you.
+  and its earlier answer and asks you. A no-progress stop always goes to
+  you. A `blocked` run it continues gets no cleanup commands.
 
 `/factory-runs` lists runs; `/factory-runs <runId>` shows one;
 `/factory-runs cancel <runId>` and `/factory-runs resume <runId> [answer]`
@@ -455,9 +456,9 @@ The `PipelineResponse` has `runId`, `outcome`, `branch`, `commit`,
 `worktreePath`, `openFindings`, `nits`, `rounds` (every agent call and
 check step), `totalCostUsd`, `error`, `blockers` and `answers`.
 `blockers` is present only when `outcome` is `blocked`: the last
-implementation call's `blockers`, which is empty when the run stopped for
-no progress. `answers` (`{round, text, at, by?}`, newest last) is present
-only when the run has answers.
+implementation call's `blockers`, which is usually empty when the run
+stopped for no progress. `answers` (`{round, text, at, by?}`, newest last)
+is present only when the run has answers.
 
 ## Subagents, caller prompt and skills
 
@@ -881,10 +882,12 @@ checks twice with an identical diff. Read the last round's `staticCheck`
 and `staticRetry.staticCheck` outcomes. Usual causes: a check that fails
 whatever the change (broken tool, a dependency missing from `setup`, a
 check that needs the network), or a task that cannot be done inside its
-scope. A plain resume does nothing for a done run. When an answer can
-change what the agent does (for example a scope or approach decision),
-answer it (see [Resume](#resume)); otherwise fix the cause, clean up, and
-start a new run.
+scope. A plain resume does not continue a done run: `factory resume`
+prints the saved result again, and `resume_pipeline` refuses it with `Run
+<runId> cannot be resumed (finished)`. When an answer can change what the
+agent does (for example a scope or approach decision), answer it (see
+[Resume](#resume)); otherwise fix the cause, clean up, and start a new
+run.
 
 **Stale Odoo test stacks.** goopter_odoo_docker's `run-worktree-tests.sh`
 removes a leftover `goopter-test-factory_*` stack, running or stopped,

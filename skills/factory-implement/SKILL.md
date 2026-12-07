@@ -136,11 +136,11 @@ Report:
 - the worktree path;
 - for each agent session (`rounds[].implementation.sessionId`, `rounds[].staticRetry.implementation.sessionId`, `rounds[].review.sessionId`): `claude --resume <sessionId>`, run from the worktree.
 
-When the outcome is `blocked`, go on to step 9.
-
 When the status is `stopped` or `cancelled`, say so with the error if there is one, and that `/factory-runs resume <runId>` continues the run. When it is `failed_to_start`, show `logTail`; it cannot be resumed.
 
-factory never removes a run's worktree or branch. When the run is not `approved`, or the user asks, show the cleanup commands from factory's README with the values filled in, and do not run them:
+When the outcome is `blocked`, go on to step 9 and do not show the cleanup commands below: the run is going to be continued.
+
+factory never removes a run's worktree or branch. When the run is not `approved` and is not going to be continued (any outcome other than `blocked`, or a `blocked` run that will not be answered: the user declines, or it has spent its budget), or the user asks, show the cleanup commands from factory's README with the values filled in, and do not run them:
 
 ```sh
 git -C <repo> worktree remove --force <worktreePath>
@@ -151,13 +151,14 @@ git -C <repo> branch -D <branch>
 
 A `blocked` run can be continued with an answer. It keeps its worktree, branch, agent session and findings, and goes on with the next round; the answer reaches both agents.
 
-1. Read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
-2. You may answer on your own at most once per run. If the result's `answers` already holds one with `by` `session`, the run has blocked again after your own answer: do not answer again. Show the user the new blockers and your earlier answer, and ask for the answer.
-3. Otherwise, if every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. If not, show the blockers to the user, ask for the answer, and use the user's words as the answer.
-4. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "session"}` when you wrote the answer, or `"answeredBy": "user"` when the user gave it. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
-5. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, with each answer and its `by` from `answers` in the result.
+1. A no-progress stop (`blockers` empty or missing; `error` gives the no-progress text) always goes to the user: never answer it on your own. Show the user the `error` and the failed checks of the last round, ask what the agent should do differently, and use the user's words as the answer. A broken check or a missing setup dependency is not fixed by an answer; say so, and the user may decline.
+2. Otherwise read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
+3. You may answer on your own at most once per run. If the result's `answers` already holds one with `by` `session`, the run has blocked again after your own answer: do not answer again. Show the user the new blockers and your earlier answer, and ask for the answer.
+4. Otherwise, if every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. If not, show the blockers to the user, ask for the answer, and use the user's words as the answer.
+5. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "session"}` when you wrote the answer, or `"answeredBy": "user"` when the user gave it. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
+6. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, with each answer and its `by` from `answers` in the result.
 
-A run that stopped for no progress with no `blockers` can be answered the same way, with what the agent should do differently. A blocked run that has spent its budget cannot be answered; it needs a new run.
+A blocked run that has spent its budget cannot be answered; it needs a new run. When the user declines to answer, show the cleanup commands from step 8.
 
 ## 10. Errors
 

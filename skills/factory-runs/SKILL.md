@@ -43,9 +43,9 @@ Show the run's status (`mcp__factory__pipeline_status`) and ask the user to conf
 
 ## `resume <runId> [answer]`
 
-Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`.
+Without an answer: show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`.
 
-With an answer, the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
+With an answer: do not make the plain call above. Show the run's status; the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
 
 Either way it returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 
