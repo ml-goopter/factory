@@ -274,6 +274,8 @@ void test('the system prompt covers the reviewer rules', () => {
     'Everything else is a nit',
     'a claimed test that fails is a blocking finding',
     'A missing test is blocking only when the task asks for tests',
+    'clarifications',
+    'is not a deviation',
   ]) {
     assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
   }

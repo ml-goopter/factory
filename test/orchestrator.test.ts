@@ -31,8 +31,8 @@ import type {
 } from '../src/contracts.js';
 import {NO_PROGRESS} from '../src/decide.js';
 import {git} from '../src/git.js';
-import {continueRun, runPipeline} from '../src/orchestrator.js';
-import {loadState} from '../src/run-store.js';
+import {continueRun, resumeRun, runPipeline} from '../src/orchestrator.js';
+import {loadState, saveState} from '../src/run-store.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
@@ -599,6 +599,67 @@ void test('a blocked retry reports the retry blockers', async () => {
   assert.equal(implementations, 2);
   assert.ok(response.rounds[0].staticRetry);
   assert.deepEqual(response.blockers, ['retry stuck']);
+});
+
+void test('answers reach the implementation and review requests', async () => {
+  const {repo, home} = await setup();
+  const blocked = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    return implemented({status: 'blocked', blockers: ['which name?']});
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: blocked,
+    factoryHome: home,
+  });
+  assert.equal(first.outcome, 'blocked');
+  const runsDir = path.join(home, 'runs');
+  const state = await loadState(runsDir, first.runId);
+  const at = '2026-12-07T00:00:00.000Z';
+  state.answers = [
+    {round: 2, text: 'first', at},
+    {round: 2, text: 'second', at},
+  ];
+  state.round = 2;
+  state.step = 'implementation';
+  await saveState(runsDir, state);
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await resumeRun(first.runId, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds.find(r => r.round === 2);
+  assert.ok(round);
+  assert.deepEqual(round.implementation.request.guidance, ['first', 'second']);
+  assert.ok(round.review);
+  assert.deepEqual(round.review.request.clarifications, ['first', 'second']);
+  assert.equal(response.answers?.length, 2);
+  const call = fake.calls.filter(c => !isReview(c))[0];
+  assert.ok(call.prompt.includes('"guidance"'));
+  assert.equal(call.options?.resume, 'impl-sess');
+});
+
+void test('a run without answers sends no guidance or clarifications', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds[0];
+  assert.equal('guidance' in round.implementation.request, false);
+  assert.ok(round.review);
+  assert.equal('clarifications' in round.review.request, false);
+  assert.equal('answers' in response, false);
 });
 
 void test('an approved run has no blockers key', async () => {

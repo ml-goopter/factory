@@ -12,8 +12,11 @@ export const IMPLEMENTATION_SYSTEM_PROMPT =
   'work. Run the targeted tests yourself and list each command you ran in ' +
   'testsRun with whether it passed. When a later round sends findings, ' +
   'answer every one in responses as fixed or disputed, with a note that ' +
-  'says what you changed or why you disagree. If you cannot proceed, ' +
-  'report status blocked and explain why in blockers.';
+  'says what you changed or why you disagree. If you cannot proceed, or ' +
+  'need a decision only the person who asked for the task can make, ' +
+  'report status blocked and put each reason or question in blockers. ' +
+  "guidance lists that person's answers, newest last; it outranks your " +
+  'own assumptions but never widens the task scope.';
 
 export function implementationTestsPrompt(spec: TestSpec): string {
   return (
@@ -85,6 +88,7 @@ export function renderImplementationPrompt(
         round: req.round,
         findingsToAddress: req.findingsToAddress,
         failedChecks: req.failedChecks,
+        ...(req.guidance !== undefined && {guidance: req.guidance}),
       }),
     ].join('\n');
   }
@@ -112,7 +116,10 @@ export const REVIEW_SYSTEM_PROMPT =
   'change no behaviour. Rerun any test from testsRun you rely ' +
   'on; a claimed test that fails is a blocking finding. Give a status for ' +
   'every prior finding as resolved, unresolved or withdrawn. Consider each ' +
-  'dispute note and withdraw a finding when the note is right.';
+  'dispute note and withdraw a finding when the note is right. ' +
+  'clarifications lists answers from the person who asked for the task, ' +
+  'newest last; a change that follows them is not a deviation from the ' +
+  'task.';
 
 export function renderReviewPrompt(req: ReviewRequest): string {
   return [

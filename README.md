@@ -416,7 +416,8 @@ Unknown keys are refused at every level.
 - **Prompts.** The first implementation call gets the whole task. Later
   calls resume the same session with only the round, the open blocking
   findings (`findingsToAddress`) and the last failed checks
-  (`failedChecks`).
+  (`failedChecks`), plus `guidance` (the answers, newest last) when the
+  run has answers.
 - **Answer.** The implementation agent returns `status` (`complete`,
   `partial`, `blocked`), `summary`, `responses` (each finding `fixed` or
   `disputed`, with a note), `testsRun`, `blockers` and optional
@@ -424,24 +425,27 @@ Unknown keys are refused at every level.
 - **Retry.** A failed scope, check or gate gets one retry in the round. If
   the retry fails too, the round goes to the decision.
 - **Review.** The reviewer sees the task, the change set, check outcomes,
-  `testsRun`, open findings and dispute notes. A finding has `severity`
-  (`blocking`, `nit`), `category` (`correctness`, `acceptance`, `security`,
-  `tests`, `design`, `style`), file, evidence and an optional fix; factory
-  numbers them `F1`, `F2`, ... The reviewer marks each prior finding
-  `resolved`, `unresolved` or `withdrawn`. A finding is blocking only when
-  the change alters behaviour the task did not ask for or deviates from the
-  task's goal, acceptance criteria or scope, or a claimed test fails; a
-  missing test is blocking only when the task asks for tests, and
-  everything else is a nit.
+  `testsRun`, open findings, dispute notes and, when the run has answers,
+  `clarifications`, so a change that follows an answer is not a deviation.
+  A finding has `severity` (`blocking`, `nit`), `category` (`correctness`,
+  `acceptance`, `security`, `tests`, `design`, `style`), file, evidence and
+  an optional fix; factory numbers them `F1`, `F2`, ... The reviewer marks
+  each prior finding `resolved`, `unresolved` or `withdrawn`. A finding is
+  blocking only when the change alters behaviour the task did not ask for
+  or deviates from the task's goal, acceptance criteria or scope, or a
+  claimed test fails; a missing test is blocking only when the task asks
+  for tests, and everything else is a nit.
 - **Commit.** The message is the task title, a blank line and
   `factory run <runId>`. factory first checks the worktree still matches
   the diff the checks saw.
 
 The `PipelineResponse` has `runId`, `outcome`, `branch`, `commit`,
 `worktreePath`, `openFindings`, `nits`, `rounds` (every agent call and
-check step), `totalCostUsd`, `error` and `blockers`. `blockers` is present
-only when `outcome` is `blocked`: the last implementation call's
-`blockers`, which is empty when the run stopped for no progress.
+check step), `totalCostUsd`, `error`, `blockers` and `answers`.
+`blockers` is present only when `outcome` is `blocked`: the last
+implementation call's `blockers`, which is empty when the run stopped for
+no progress. `answers` (`{round, text, at}`, newest last) is present only
+when the run has answers.
 
 ## Subagents, caller prompt and skills
 

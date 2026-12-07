@@ -126,6 +126,22 @@ void test('round 1 prompt carries the whole request under a Task heading', async
   assert.ok(prompt.includes(req.task.goal));
 });
 
+void test('a resumed prompt carries guidance only when present', () => {
+  const withGuidance = renderImplementationPrompt(
+    {...request(2), guidance: ['g']},
+    true,
+  );
+  assert.ok(withGuidance.includes('"guidance"'));
+  assert.ok(withGuidance.includes('g'));
+  assert.ok(!renderImplementationPrompt(request(2), true).includes('guidance'));
+});
+
+void test('the implementation system prompt explains guidance', () => {
+  for (const phrase of ['guidance', 'outranks your own assumptions']) {
+    assert.ok(IMPLEMENTATION_SYSTEM_PROMPT.includes(phrase), phrase);
+  }
+});
+
 void test('a resumed call passes resume and leaves the task out of the prompt', async () => {
   const queryFn = fakeQuery(() => ({structured_output: response}));
   const req = request(2);

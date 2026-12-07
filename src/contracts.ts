@@ -169,6 +169,7 @@ export const ImplementationRequestSchema = z
     round: z.number(),
     findingsToAddress: z.array(FindingSchema),
     failedChecks: z.array(StaticCheckOutcomeSchema),
+    guidance: z.array(z.string()).optional(),
   })
   .strict();
 export type ImplementationRequest = z.infer<typeof ImplementationRequestSchema>;
@@ -248,6 +249,7 @@ export const ReviewRequestSchema = z
     disputes: z.array(
       z.object({findingId: z.string(), note: z.string()}).strict(),
     ),
+    clarifications: z.array(z.string()).optional(),
   })
   .strict();
 export type ReviewRequest = z.infer<typeof ReviewRequestSchema>;
@@ -343,6 +345,11 @@ export const PipelineOutcomeSchema = z.enum([
 ]);
 export type PipelineOutcome = z.infer<typeof PipelineOutcomeSchema>;
 
+export const AnswerSchema = z
+  .object({round: z.number(), text: z.string(), at: z.string()})
+  .strict();
+export type Answer = z.infer<typeof AnswerSchema>;
+
 export const PipelineResponseSchema = z
   .object({
     runId: z.string(),
@@ -356,6 +363,7 @@ export const PipelineResponseSchema = z
     totalCostUsd: z.number(),
     error: z.string().optional(),
     blockers: z.array(z.string()).optional(),
+    answers: z.array(AnswerSchema).optional(),
   })
   .strict();
 export type PipelineResponse = z.infer<typeof PipelineResponseSchema>;
@@ -390,6 +398,7 @@ export const RunStateSchema = z
     pendingTestRuns: z.array(AgentTestRunSchema).optional(),
     testSnapshot: z.string().optional(),
     error: z.string().optional(),
+    answers: z.array(AnswerSchema).optional(),
   })
   .strict();
 export type RunState = z.infer<typeof RunStateSchema>;

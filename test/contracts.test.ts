@@ -11,6 +11,7 @@ import {
   RepoProfileSchema,
   ReviewAgentOutputSchema,
   RoundSchema,
+  RunStateSchema,
   TaskSchema,
   TestSpecSchema,
 } from '../src/contracts.js';
@@ -35,6 +36,32 @@ const validFinding = {
   claim: 'claim',
   evidence: 'evidence',
 };
+
+const validState = {
+  runId: '20261207T100000-aaaaaa',
+  request: validRequest,
+  worktreePath: '/tmp/work/r1',
+  baseCommit: '0123456789abcdef0123456789abcdef01234567',
+  round: 1,
+  step: 'done',
+  rounds: [],
+  spentUsd: 0,
+  ledger: {open: [], nits: [], nextId: 1},
+};
+
+void test('a state.json without answers still parses', () => {
+  assert.ok(RunStateSchema.safeParse(validState).success);
+  const answer = {round: 2, text: 'use X', at: '2026-12-07T00:00:00.000Z'};
+  assert.ok(
+    RunStateSchema.safeParse({...validState, answers: [answer]}).success,
+  );
+  assert.ok(
+    !RunStateSchema.safeParse({
+      ...validState,
+      answers: [{...answer, extra: true}],
+    }).success,
+  );
+});
 
 void test('pipeline request parses without a budget', () => {
   const parsed = PipelineRequestSchema.parse(validRequest);

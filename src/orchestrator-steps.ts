@@ -109,25 +109,38 @@ function madeNoProgress(state: RunState, round: Round): boolean {
   );
 }
 
+function answerTexts(state: RunState): string[] | undefined {
+  const answers = state.answers ?? [];
+  return answers.length > 0 ? answers.map(answer => answer.text) : undefined;
+}
+
+function withGuidance(
+  state: RunState,
+  request: ImplementationRequest,
+): ImplementationRequest {
+  const guidance = answerTexts(state);
+  return guidance ? {...request, guidance} : request;
+}
+
 function implementationRequest(state: RunState): ImplementationRequest {
   const task = state.request.task;
   const current = currentRound(state);
   if (current) {
-    return {
+    return withGuidance(state, {
       task,
       round: state.round,
       findingsToAddress: [],
       failedChecks: failing(current.staticCheck.response),
-    };
+    });
   }
   const previous = state.rounds.find(round => round.round === state.round - 1);
   const lastCheck = previous && latestStaticCheck(previous);
-  return {
+  return withGuidance(state, {
     task,
     round: state.round,
     findingsToAddress: state.ledger.open,
     failedChecks: lastCheck && !lastCheck.passed ? failing(lastCheck) : [],
-  };
+  });
 }
 
 function disputes(round: Round): ReviewRequest['disputes'] {
@@ -316,6 +329,8 @@ export async function reviewStep(
     priorFindings: state.ledger.open,
     disputes: disputes(round),
   };
+  const clarifications = answerTexts(state);
+  if (clarifications) request.clarifications = clarifications;
   const before = await worktreeSnapshot(state);
   if (before.diff !== check.changes.diff) {
     throw new Error(WORKTREE_CHANGED);
@@ -380,6 +395,9 @@ export function buildResponse(
     totalCostUsd: state.spentUsd,
   };
   if (ending.commit !== undefined) response.commit = ending.commit;
+  if (state.answers !== undefined && state.answers.length > 0) {
+    response.answers = state.answers;
+  }
   if (ending.outcome === 'blocked') {
     const last = state.rounds.at(-1);
     response.blockers = last
