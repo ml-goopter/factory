@@ -128,7 +128,14 @@ export async function saveRequest(
   const file = path.join(runDir(runsDir, runId), 'request.json');
   const existing = await readOptionalJson(file);
   if (existing !== undefined) {
-    if (isDeepStrictEqual(existing, JSON.parse(JSON.stringify(request)))) {
+    const parsed = PipelineRequestSchema.safeParse(existing);
+    const saved = parsed.success ? parsed.data : existing;
+    if (
+      isDeepStrictEqual(
+        JSON.parse(JSON.stringify(saved)),
+        JSON.parse(JSON.stringify(request)),
+      )
+    ) {
       return;
     }
     throw new Error(`Run ${runId} already has a different request`);

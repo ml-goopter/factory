@@ -231,6 +231,22 @@ void test('saveRequest treats reformatted identical JSON as identical', async ()
   assert.equal(await readFile(file, 'utf8'), JSON.stringify(request));
 });
 
+void test('saveRequest accepts an existing request that only adds the ignored maxRounds', async () => {
+  const runsDir = await tempRunsDir();
+  const request = sampleRequest();
+  await mkdir(path.join(runsDir, 'r1'), {recursive: true});
+  const file = path.join(runsDir, 'r1', 'request.json');
+  const saved =
+    JSON.stringify(
+      {...request, limits: {...request.limits, maxRounds: 3}},
+      null,
+      2,
+    ) + '\n';
+  await writeFile(file, saved);
+  await saveRequest(runsDir, 'r1', request);
+  assert.equal(await readFile(file, 'utf8'), saved);
+});
+
 void test('saveRequest refuses a different existing request', async () => {
   const runsDir = await tempRunsDir();
   const request = sampleRequest();
