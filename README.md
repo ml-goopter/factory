@@ -140,7 +140,8 @@ process checks. Errors are MCP tool errors with a plain message.
      (`spawned.json`) is alive with the same start time. `step` is from
      `state.json`, or `starting` before it exists.
   2. `finished`: `response.json` exists; `outcome`, `error` and
-     `blockers` come from it. `resumable` when `state.json` exists and its step is not `done`.
+     `blockers` come from it. `resumable` when `state.json` exists and
+     its step is not `done`.
   3. `cancelled` or `stopped`: `state.json` exists, its step is not
      `done`, and no run process is alive. `cancelled` when
      `cancelled.json` is newer than `state.json`, else `stopped`. Both are

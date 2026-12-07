@@ -579,6 +579,28 @@ void test('a blocked implementation ends the run without review', async () => {
   assert.deepEqual(response.blockers, ['no access']);
 });
 
+void test('a blocked retry reports the retry blockers', async () => {
+  const {repo, home} = await setup();
+  let implementations = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    implementations += 1;
+    if (implementations === 1) {
+      await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+      return implemented({blockers: ['first attempt']});
+    }
+    return implemented({status: 'blocked', blockers: ['retry stuck']});
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.equal(implementations, 2);
+  assert.ok(response.rounds[0].staticRetry);
+  assert.deepEqual(response.blockers, ['retry stuck']);
+});
+
 void test('an approved run has no blockers key', async () => {
   const {repo, home} = await setup();
   const fake = fakeQuery(async call => {
