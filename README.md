@@ -24,7 +24,7 @@ A run loops through rounds until it ends:
 | Outcome | Meaning |
 | --- | --- |
 | `approved` | Checks passed and no blocking finding is open. The response has `commit`. |
-| `blocked` | The implementation agent reported `blocked`, or the run made no progress. |
+| `blocked` | The implementation agent reported `blocked`, or the run made no progress. The response has `blockers`. It can be answered and continued (see [Resume](#resume)). |
 | `budget_exceeded` | The run spent `limits.maxBudgetUsd`. |
 | `error` | Something failed; `error` says what. |
 | `max_rounds` | Only in older runs, from a round cap factory no longer has. |
@@ -83,19 +83,23 @@ session's repo (the git root, on the current branch):
   shows the skills as `caller:<name>`.
 - It refuses to start from a factory worktree and names the main checkout.
 - It starts only after you say yes, waits in the background, and reports
-  the outcome, findings, branch, worktree, test results, subagent counts
-  and agent sessions.
+  the outcome, blockers, findings, every nit, branch, worktree, test
+  results, subagent counts and agent sessions.
+- On `blocked` it answers the blockers itself when your request or the
+  repo settles them, else asks you, then continues the run with the answer
+  and says who answered.
 
 `/factory-runs` lists runs; `/factory-runs <runId>` shows one;
-`/factory-runs cancel <runId>` and `/factory-runs resume <runId>` ask before
-they act. Cleanup commands are shown, never run.
+`/factory-runs cancel <runId>` and `/factory-runs resume <runId> [answer]`
+ask before they act; with an answer, a `blocked` run continues with it.
+Cleanup commands are shown, never run.
 
 ### CLI
 
 | Command | What it does |
 | --- | --- |
 | `factory run <requestFile> [--run-id <runId>]` | Runs a request in the foreground and prints the `PipelineResponse` as JSON. A given run ID must be UTC time plus 6 hex digits, such as `20261203T120000-1a2b3c`. |
-| `factory resume <runId>` | Continues a run where it stopped (see [Resume](#resume)) and prints the response. |
+| `factory resume <runId> [--answer <text>]` | Continues a run where it stopped (see [Resume](#resume)) and prints the response. With `--answer`, reopens a `blocked` run with that answer first. |
 | `factory wait <runId> [--interval <ms>]` | Blocks until the run is not `running`, prints its status (as `pipeline_status`) and exits 0. Checks every 5000 ms by default; no timeout. Also sends the [cancel](#cancel) SIGKILL follow-up. |
 | `factory serve-mcp` | Runs the MCP server on stdio. |
 
@@ -123,7 +127,7 @@ process checks. Errors are MCP tool errors with a plain message.
 | `pipeline_status` | `{runId}` | `{runId, status, step?, round?, spentUsd?, outcome?, error?, blockers?, openFindings, nits, resumable, logTail?, lastTests?, subagents?}` |
 | `pipeline_result` | `{runId}` | The `PipelineResponse` of a `finished` run. |
 | `cancel_pipeline` | `{runId}` | `{runId, cancelled: true}`; see [Cancel](#cancel). |
-| `resume_pipeline` | `{runId}` | `{runId, waitCommand}` |
+| `resume_pipeline` | `{runId, answer?}` | `{runId, waitCommand}` |
 | `list_runs` | `{limit?}` (1 to 100, default 20) | `[{runId, taskId?, title?, status, step?, outcome?}]`, newest first. |
 | `get_repo_profile` | `{repoPath}` | `{path, exists, profile?, error?}` |
 | `save_repo_profile` | `{repoPath, profile}` | `{path}` |
@@ -158,6 +162,10 @@ process checks. Errors are MCP tool errors with a plain message.
 - **`resume_pipeline`** refuses a running or non-resumable run, checks the
   run cap, moves `response.json` to `history/response-<n>.json` and starts
   `factory resume <runId>` detached, output appended to `log.txt`.
+  With `answer` it refuses a running run, checks the answer and the run
+  cap, takes the run lock, reopens the `blocked` run with the answer (see
+  [Resume](#resume)), releases the lock and starts `factory resume <runId>`
+  detached. Without `answer` a `blocked` run stays done and is refused.
 - **`list_runs`** takes task fields from `request.json`, or from
   `state.json` for runs made before `request.json` existed.
 - **`get_repo_profile`** reads `.factory.json` at the real repository root.
@@ -703,6 +711,29 @@ stopped:
   pre-review guard, unless the review's cost reached `maxBudgetUsd` (then
   `budget_exceeded`). Clean up and start a new run.
 
+With an answer (`factory resume <runId> --answer <text>` or
+`resume_pipeline` with `answer`), a run that ended `blocked` is reopened:
+
+- Only a run whose step is `done` and whose `response.json` has outcome
+  `blocked` can be answered; any other gets `Run <runId> did not stop as
+  blocked`. A no-progress stop is `blocked` too.
+- A blocked run that has spent `limits.maxBudgetUsd` is refused with `Run
+  <runId> has spent its budget` and nothing changes. An answer never
+  changes the budget or the request; such a run needs a new run.
+- The answer is trimmed, must not be empty and is at most 16 KB (16384
+  bytes of UTF-8).
+- The run keeps its worktree, branch, implementation session and findings
+  ledger. factory moves to the next round at step `implementation`, clears
+  `error` and adds `{round, text, at}` to `answers`; it saves `state.json`
+  first, then moves `response.json` to `history/response-<n>.json`.
+- The next round's implementation call resumes the same session with the
+  answers as `guidance`, and the review gets them as `clarifications`
+  (see [How a round flows](#how-a-round-flows)).
+- The run cap and run lock apply as for any resume. A run that was
+  reopened but then stopped before it finished (for example a failed
+  spawn) takes a plain resume; a second answer on it gets `Run <runId> did
+  not stop as blocked`.
+
 ### Agent sessions
 
 Every agent call is a saved Claude Code session:
@@ -824,6 +855,10 @@ the schema problems as the message.
 | `Run <runId> has not finished` | `pipeline_result` on a run that is not `finished`. |
 | `Run <runId> is not running` | `cancel_pipeline` with no live lock or spawned process. |
 | `Run <runId> cannot be resumed (<status>)` | `resume_pipeline` on a done run, or one with no `state.json`. |
+| `Run <runId> did not stop as blocked` | An answer for a run that is not done with outcome `blocked`. |
+| `Run <runId> has spent its budget` | An answer for a blocked run whose `spentUsd` reached `limits.maxBudgetUsd`. |
+| `answer must not be empty` | The answer is empty or only whitespace. |
+| `answer is larger than 16 KB (<n> bytes)` | The answer is over 16384 bytes of UTF-8. |
 | `Too many runs (<n> running, cap <cap>)` | The run cap is reached. |
 | `Cannot read start time of process <pid>` | The lock could not read its own start time with `ps`. |
 
@@ -839,7 +874,9 @@ checks twice with an identical diff. Read the last round's `staticCheck`
 and `staticRetry.staticCheck` outcomes. Usual causes: a check that fails
 whatever the change (broken tool, a dependency missing from `setup`, a
 check that needs the network), or a task that cannot be done inside its
-scope. The run is done and cannot be resumed: fix the cause, clean up, and
+scope. A plain resume does nothing for a done run. When an answer can
+change what the agent does (for example a scope or approach decision),
+answer it (see [Resume](#resume)); otherwise fix the cause, clean up, and
 start a new run.
 
 **Stale Odoo test stacks.** goopter_odoo_docker's `run-worktree-tests.sh`

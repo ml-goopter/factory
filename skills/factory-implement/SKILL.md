@@ -7,7 +7,7 @@ description: Hand a code change in the current repo to factory, which implements
 
 Turn the user's request into a factory task, show it, start the run only on the user's yes, watch it in the background, and report when it ends.
 
-The factory tools are `mcp__factory__get_repo_profile`, `mcp__factory__save_repo_profile`, `mcp__factory__start_pipeline`, `mcp__factory__pipeline_status` and `mcp__factory__pipeline_result`. If they are not available, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
+The factory tools are `mcp__factory__get_repo_profile`, `mcp__factory__save_repo_profile`, `mcp__factory__start_pipeline`, `mcp__factory__pipeline_status`, `mcp__factory__pipeline_result` and `mcp__factory__resume_pipeline`. If they are not available, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
 
 Never start a run the user has not seen and approved, profile included.
 
@@ -125,14 +125,18 @@ When the background task ends:
 Report:
 
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
+- on `blocked`: every entry of `blockers`, in full. When the run stopped for no progress, `blockers` may be empty and `error` says why;
+- when the result has `answers`: each answer, with its round, and who gave it (you or the user, as you recorded when you sent it);
 - the number of rounds and the total cost (`totalCostUsd`);
 - when the run had a test gate, per round: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none (static checks or scope failed first, or no suites were gated), and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - per round, the number of factory-worker subagents that finished without an error (a denied, refused or failed Agent call is not counted): `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
 - open findings, blocking first, each with its file and a one-line summary;
-- the nits count;
+- every nit in full, each with its file and claim (not only the count);
 - on `approved`: the branch and the commit;
 - the worktree path;
 - for each agent session (`rounds[].implementation.sessionId`, `rounds[].staticRetry.implementation.sessionId`, `rounds[].review.sessionId`): `claude --resume <sessionId>`, run from the worktree.
+
+When the outcome is `blocked`, go on to step 9.
 
 When the status is `stopped` or `cancelled`, say so with the error if there is one, and that `/factory-runs resume <runId>` continues the run. When it is `failed_to_start`, show `logTail`; it cannot be resumed.
 
@@ -143,6 +147,17 @@ git -C <repo> worktree remove --force <worktreePath>
 git -C <repo> branch -D <branch>
 ```
 
-## 9. Errors
+## 9. Blocked: answer and continue
 
-Show every tool error as it comes, in its own words (for example `Too many runs (...)`, a request validation error, `Run <runId> is already running`). Do not retry on your own; ask the user what to do.
+A `blocked` run can be continued with an answer. It keeps its worktree, branch, agent session and findings, and goes on with the next round; the answer reaches both agents.
+
+1. Read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
+2. If every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. Otherwise show the blockers to the user, ask for the answer, and use the user's words as the answer.
+3. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>"}`. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
+4. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, saying who answered (you or the user) and the answer, from `answers` in the result.
+
+A run that stopped for no progress with no `blockers` can be answered the same way, with what the agent should do differently. A blocked run that has spent its budget cannot be answered; it needs a new run.
+
+## 10. Errors
+
+Show every tool error as it comes, in its own words (for example `Too many runs (...)`, a request validation error, `Run <runId> is already running`, `Run <runId> did not stop as blocked`, `Run <runId> has spent its budget`, `answer must not be empty`, `answer is larger than 16 KB (<n> bytes)`). Do not retry on your own; ask the user what to do.

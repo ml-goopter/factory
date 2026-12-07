@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {query} from '@anthropic-ai/claude-agent-sdk';
 
 import type {QueryFn} from './agent.js';
+import {answerBlockedRun} from './answer.js';
 import {validateCallerFiles} from './caller-files.js';
 import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
 import {PipelineRequestSchema} from './contracts.js';
@@ -27,7 +28,7 @@ import {
 import {killAllShellChildren} from './shell.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text>] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
 const DEFAULT_WAIT_INTERVAL_MS = 5000;
 
 export interface CliDeps {
@@ -40,7 +41,7 @@ export interface CliDeps {
 
 type Command =
   | {kind: 'run'; requestFile: string; runId?: string}
-  | {kind: 'resume'; runId: string}
+  | {kind: 'resume'; runId: string; answer?: string}
   | {kind: 'wait'; runId: string; intervalMs: number}
   | {kind: 'serve-mcp'};
 
@@ -55,6 +56,9 @@ function parseArgs(argv: string[]): Command | undefined {
   }
   if (command === 'resume' && args.length === 1) {
     return {kind: 'resume', runId: args[0]};
+  }
+  if (command === 'resume' && args.length === 3 && args[1] === '--answer') {
+    return {kind: 'resume', runId: args[0], answer: args[2]};
   }
   if (command === 'wait') {
     return parseWait(args);
@@ -158,6 +162,7 @@ async function resume(
   runId: string,
   runsDir: string,
   deps: PipelineDeps,
+  answer?: string,
 ): Promise<PipelineResponse> {
   if (!isRunId(runId)) {
     throw new Error(`Run ${runId} not found`);
@@ -165,8 +170,11 @@ async function resume(
   await acquireRunLock(runsDir, runId);
   let removeHandlers = () => {};
   try {
-    const state = await loadState(runsDir, runId);
+    let state = await loadState(runsDir, runId);
     requireAbsoluteRepo(state.request);
+    if (answer !== undefined) {
+      state = await answerBlockedRun(runsDir, runId, answer, new Date());
+    }
     if (state.step !== 'done') {
       await archiveResponse(runsDir, runId);
     }
@@ -228,7 +236,7 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
             runsDir,
             pipelineDeps,
           )
-        : await resume(command.runId, runsDir, pipelineDeps);
+        : await resume(command.runId, runsDir, pipelineDeps, command.answer);
     deps.stdout(`${JSON.stringify(response, null, 2)}\n`);
     return response.outcome === 'approved' ? 0 : 1;
   } catch (error) {

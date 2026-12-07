@@ -33,7 +33,7 @@ import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text>] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -418,6 +418,131 @@ void test('resume archives the previous response', async () => {
   assert.equal(await exists(path.join(runFolder, 'pid')), false);
 });
 
+function blocking() {
+  return fakeQuery(call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {findings: [], priorStatus: []},
+      } as Partial<SDKResultMessage>;
+    }
+    return {
+      session_id: 'impl-sess',
+      structured_output: {
+        status: 'blocked',
+        summary: 'stuck',
+        responses: [],
+        testsRun: [],
+        blockers: ['which file?'],
+      },
+    } as Partial<SDKResultMessage>;
+  });
+}
+
+async function runBlocked(): Promise<string> {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  const first = capture();
+  assert.equal(
+    await main(['run', requestFile, '--run-id', RUN_ID], {
+      queryFn: blocking(),
+      factoryHome: home,
+      stdout: first.stdout,
+    }),
+    1,
+  );
+  const response = PipelineResponseSchema.parse(JSON.parse(first.out.join('')));
+  assert.equal(response.outcome, 'blocked');
+  assert.deepEqual(response.blockers, ['which file?']);
+  return home;
+}
+
+void test('resume --answer reopens a blocked run and continues it', async () => {
+  const home = await runBlocked();
+  const queryFn = approving();
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID, '--answer', 'hello.txt'], {
+    queryFn,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 0, out.join(''));
+  const response = PipelineResponseSchema.parse(JSON.parse(out.join('')));
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 2);
+  assert.deepEqual(response.rounds[1].implementation.request.guidance, [
+    'hello.txt',
+  ]);
+  assert.deepEqual(
+    response.answers?.map(answer => answer.text),
+    ['hello.txt'],
+  );
+  const implementation = queryFn.calls.filter(call => !isReview(call))[0];
+  assert.equal(implementation.options?.resume, 'impl-sess');
+  assert.ok(implementation.prompt.includes('"guidance"'));
+  assert.ok(implementation.prompt.includes('hello.txt'));
+  const runFolder = path.join(home, 'runs', RUN_ID);
+  const archived = JSON.parse(
+    await readFile(path.join(runFolder, 'history', 'response-1.json'), 'utf8'),
+  );
+  assert.equal(archived.outcome, 'blocked');
+  assert.equal(await exists(path.join(runFolder, 'pid')), false);
+});
+
+void test('resume --answer refuses a run that did not stop as blocked', async () => {
+  const {repo, home} = await makeTarget('true');
+  const requestFile = await writeRequest(home, repo);
+  assert.equal(
+    await main(['run', requestFile, '--run-id', RUN_ID], {
+      queryFn: approving(),
+      factoryHome: home,
+      stdout: capture().stdout,
+    }),
+    0,
+  );
+  const responseFile = path.join(home, 'runs', RUN_ID, 'response.json');
+  const before = await readFile(responseFile, 'utf8');
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID, '--answer', 'x'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), `Error: Run ${RUN_ID} did not stop as blocked\n`);
+  assert.equal(await readFile(responseFile, 'utf8'), before);
+  assert.equal(await exists(path.join(home, 'runs', RUN_ID, 'pid')), false);
+});
+
+void test('resume --answer refuses an empty answer', async () => {
+  const home = await runBlocked();
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID, '--answer', '   '], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), 'Error: answer must not be empty\n');
+});
+
+void test('resume prints usage for a missing answer or another flag', async () => {
+  const home = await makeHome();
+  for (const argv of [
+    ['resume', RUN_ID, '--answer'],
+    ['resume', RUN_ID, '--other', 'x'],
+  ]) {
+    const {out, stdout} = capture();
+    const code = await main(argv, {
+      queryFn: neverCalled,
+      factoryHome: home,
+      stdout,
+    });
+    assert.equal(code, 2);
+    assert.equal(out.join(''), `${USAGE}\n`);
+  }
+});
+
 void test('resume refuses a relative repo.path in state.json', async () => {
   const home = await makeHome();
   const runFolder = path.join(home, 'runs', RUN_ID);
@@ -455,6 +580,26 @@ void test('resume refuses a relative repo.path in state.json', async () => {
   assert.equal(code, 1);
   assert.equal(out.join(''), 'Error: repo.path must be absolute\n');
   assert.equal(await exists(path.join(runFolder, 'pid')), false);
+});
+
+void test('resume --answer refuses a relative repo.path before writing', async () => {
+  const home = await runBlocked();
+  const runFolder = path.join(home, 'runs', RUN_ID);
+  const stateFile = path.join(runFolder, 'state.json');
+  const state = JSON.parse(await readFile(stateFile, 'utf8'));
+  state.request.repo.path = 'some/repo';
+  await writeFile(stateFile, JSON.stringify(state));
+  const before = await readFile(stateFile, 'utf8');
+  const {out, stdout} = capture();
+  const code = await main(['resume', RUN_ID, '--answer', 'x'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 1);
+  assert.equal(out.join(''), 'Error: repo.path must be absolute\n');
+  assert.equal(await readFile(stateFile, 'utf8'), before);
+  assert.equal(await exists(path.join(runFolder, 'response.json')), true);
 });
 
 function killGroup(pid: number): void {

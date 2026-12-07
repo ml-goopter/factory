@@ -24,11 +24,13 @@ Report:
 - `lastTests` from the status when present: the round, passed or failed, and the duration;
 - `subagents` from the status when present, as the number of factory-worker subagents that finished without an error over the finished implementation calls (a denied, refused or failed Agent call is not counted);
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
+- on `blocked`: every entry of `blockers` in full, and that `/factory-runs resume <runId> <answer>` continues the run with an answer;
+- `answers` from the result when present: each answer with its round;
 - the number of rounds and the cost (`totalCostUsd`, or `spentUsd` before the run finished);
 - when the run had a test gate, per round from the result: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none, and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - per round from the result, the number of factory-worker subagents that finished without an error (a denied, refused or failed Agent call is not counted): `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
 - open findings, blocking first, each with its file and a one-line summary;
-- the nits count;
+- every nit in full, each with its file and claim;
 - on `approved`: the branch and the commit;
 - the worktree path, from the result;
 - for each agent session (`rounds[].implementation.sessionId`, `rounds[].staticRetry.implementation.sessionId`, `rounds[].review.sessionId`): `claude --resume <sessionId>`, run from the worktree.
@@ -39,9 +41,13 @@ When the status is `stopped` or `cancelled`, say so with the error if there is o
 
 Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__cancel_pipeline` with `{"runId": "<runId>"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
 
-## `resume <runId>`
+## `resume <runId> [answer]`
 
-Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
+Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`.
+
+With an answer, the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
+
+Either way it returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 
 Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_background: true`. Never build the command yourself and never change it. Hand the prompt back to the user and do not poll.
 

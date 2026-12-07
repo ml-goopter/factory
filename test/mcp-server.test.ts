@@ -572,6 +572,142 @@ void test('resume_pipeline refuses a running run', async () => {
   assert.equal(calls.length, 0);
 });
 
+async function writeBlockedRun(home: string): Promise<void> {
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'done'));
+  await writeRunFile(home, RUN_ID, 'response.json', {
+    ...sampleResponse(RUN_ID),
+    outcome: 'blocked',
+    blockers: ['which file?'],
+  });
+}
+
+async function runFiles(home: string): Promise<string[]> {
+  const dir = path.join(home, 'runs', RUN_ID);
+  const names = (await readdir(dir)).sort();
+  return Promise.all(
+    names
+      .filter(name => name.endsWith('.json'))
+      .map(
+        async name => `${name}:${await readFile(path.join(dir, name), 'utf8')}`,
+      ),
+  );
+}
+
+void test('resume_pipeline with an answer reopens a blocked run and spawns resume', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const {client, calls} = await connect(home, {cliPath: CLI_PATH});
+  const result = json(
+    await call(client, 'resume_pipeline', {runId: RUN_ID, answer: 'use X'}),
+  ) as {runId: string; waitCommand: string};
+  assert.equal(result.runId, RUN_ID);
+  assert.equal(result.waitCommand, waitCommand(home, CLI_PATH, RUN_ID));
+  const dir = path.join(home, 'runs', RUN_ID);
+  assert.deepEqual(calls, [
+    {args: ['resume', RUN_ID], logFile: path.join(dir, 'log.txt')},
+  ]);
+  const state = JSON.parse(
+    await readFile(path.join(dir, 'state.json'), 'utf8'),
+  ) as RunState;
+  assert.equal(state.step, 'implementation');
+  assert.equal(state.round, 2);
+  assert.deepEqual(
+    state.answers?.map(answer => [answer.round, answer.text]),
+    [[2, 'use X']],
+  );
+  assert.equal(await exists(path.join(dir, 'response.json')), false);
+  const archived = JSON.parse(
+    await readFile(path.join(dir, 'history', 'response-1.json'), 'utf8'),
+  );
+  assert.equal(archived.outcome, 'blocked');
+  assert.equal(await exists(lockPath(path.join(home, 'runs'), RUN_ID)), false);
+});
+
+void test('resume_pipeline with an answer returns only runId without a cliPath', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const {client} = await connect(home);
+  assert.deepEqual(
+    json(
+      await call(client, 'resume_pipeline', {runId: RUN_ID, answer: 'use X'}),
+    ),
+    {runId: RUN_ID},
+  );
+});
+
+void test('resume_pipeline with an answer refuses a run that did not stop as blocked', async () => {
+  const home = await makeHome();
+  await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));
+  const before = await runFiles(home);
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answer: 'use X',
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} did not stop as blocked`);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await runFiles(home), before);
+  assert.equal(await exists(lockPath(path.join(home, 'runs'), RUN_ID)), false);
+});
+
+void test('resume_pipeline with an answer refuses a running run', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  await writeLock(home, RUN_ID, process.pid);
+  const before = await runFiles(home);
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answer: 'use X',
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} is already running`);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await runFiles(home), before);
+});
+
+void test('resume_pipeline with an answer refuses at the run cap before reopening', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  await writeLock(home, '20261203T130000-def456', process.pid);
+  const before = await runFiles(home);
+  const {client, calls} = await connect(home, {maxRuns: 1});
+  const result = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answer: 'use X',
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'Too many runs (1 running, cap 1)');
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await runFiles(home), before);
+});
+
+void test('resume_pipeline with an empty answer is refused', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const before = await runFiles(home);
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answer: '  ',
+  });
+  assert.equal(result.isError, true);
+  assert.equal(text(result), 'answer must not be empty');
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await runFiles(home), before);
+});
+
+void test('resume_pipeline without an answer on a blocked run is refused', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const {client, calls} = await connect(home);
+  const result = await call(client, 'resume_pipeline', {runId: RUN_ID});
+  assert.equal(result.isError, true);
+  assert.equal(text(result), `Run ${RUN_ID} cannot be resumed (finished)`);
+  assert.equal(calls.length, 0);
+});
+
 void test('list_runs caps limit at 100', async () => {
   const home = await makeHome();
   await writeRunFile(home, RUN_ID, 'state.json', sampleState(RUN_ID, 'review'));

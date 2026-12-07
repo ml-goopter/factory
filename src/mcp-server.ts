@@ -15,6 +15,7 @@ import {
   readLiveProcess,
   signalGroup,
 } from './cancel-escalation.js';
+import {answerBlockedRun, validateAnswer} from './answer.js';
 import {validateCallerFiles} from './caller-files.js';
 import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
 import {
@@ -22,7 +23,7 @@ import {
   readRepoProfile,
   requireUsableRepoRoot,
 } from './repo-profiles.js';
-import {recordSpawned} from './run-lock.js';
+import {acquireRunLock, recordSpawned, releaseRunLockSync} from './run-lock.js';
 import {countLiveRuns, listRuns, readRunStatus} from './run-status.js';
 import {
   archiveResponse,
@@ -233,15 +234,27 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     'resume_pipeline',
     {
       description:
-        'Resume a stopped, cancelled or unfinished run from its saved state in a detached process.',
-      inputSchema: {runId: z.string()},
+        'Resume a stopped, cancelled or unfinished run from its saved state in a detached process. With answer, reopen a run that ended blocked and continue it with that answer; the answer reaches both agents.',
+      inputSchema: {runId: z.string(), answer: z.string().optional()},
     },
-    async ({runId}) => {
+    async ({runId, answer}) => {
       requireRunId(runId);
       await oneAtATime(async () => {
         const status = await readRunStatus(runsDir, runId);
         if (status.status === 'running') {
           throw new Error(`Run ${runId} is already running`);
+        }
+        if (answer !== undefined) {
+          validateAnswer(answer);
+          await requireCapacity();
+          await acquireRunLock(runsDir, runId);
+          try {
+            await answerBlockedRun(runsDir, runId, answer, now());
+          } finally {
+            releaseRunLockSync(runsDir, runId);
+          }
+          await spawnLogged(runId, ['resume', runId]);
+          return;
         }
         if (!status.resumable || status.step === 'done') {
           throw new Error(`Run ${runId} cannot be resumed (${status.status})`);
