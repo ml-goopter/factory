@@ -355,6 +355,7 @@ export const PipelineResponseSchema = z
     rounds: z.array(RoundSchema),
     totalCostUsd: z.number(),
     error: z.string().optional(),
+    blockers: z.array(z.string()).optional(),
   })
   .strict();
 export type PipelineResponse = z.infer<typeof PipelineResponseSchema>;

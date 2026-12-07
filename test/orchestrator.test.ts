@@ -29,6 +29,7 @@ import type {
   RepoProfile,
   ReviewAgentOutput,
 } from '../src/contracts.js';
+import {NO_PROGRESS} from '../src/decide.js';
 import {git} from '../src/git.js';
 import {continueRun, runPipeline} from '../src/orchestrator.js';
 import {loadState} from '../src/run-store.js';
@@ -435,6 +436,22 @@ void test('two failing checks with the same changes end the run blocked', async 
   assert.equal(response.commit, undefined);
 });
 
+void test('a no-progress stop reports the agent blockers and keeps the error', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeFile(path.join(call.options!.cwd!, 'bad.txt'), 'bad\n');
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.deepEqual(response.blockers, []);
+  assert.equal(response.error, NO_PROGRESS);
+});
+
 void test('a failing check whose changes differ keeps the run going', async () => {
   const {repo, home} = await setup();
   let implementations = 0;
@@ -559,6 +576,22 @@ void test('a blocked implementation ends the run without review', async () => {
   assert.equal(response.outcome, 'blocked');
   assert.equal(response.commit, undefined);
   assert.equal(fake.calls.filter(isReview).length, 0);
+  assert.deepEqual(response.blockers, ['no access']);
+});
+
+void test('an approved run has no blockers key', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal('blockers' in response, false);
 });
 
 void test('an agent out of budget ends the run as budget_exceeded', async () => {

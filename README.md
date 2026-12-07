@@ -120,7 +120,7 @@ process checks. Errors are MCP tool errors with a plain message.
 | Tool | Input | Output |
 | --- | --- | --- |
 | `start_pipeline` | `{request}` | `{runId, branch, worktreePath, waitCommand}` |
-| `pipeline_status` | `{runId}` | `{runId, status, step?, round?, spentUsd?, outcome?, error?, openFindings, nits, resumable, logTail?, lastTests?, subagents?}` |
+| `pipeline_status` | `{runId}` | `{runId, status, step?, round?, spentUsd?, outcome?, error?, blockers?, openFindings, nits, resumable, logTail?, lastTests?, subagents?}` |
 | `pipeline_result` | `{runId}` | The `PipelineResponse` of a `finished` run. |
 | `cancel_pipeline` | `{runId}` | `{runId, cancelled: true}`; see [Cancel](#cancel). |
 | `resume_pipeline` | `{runId}` | `{runId, waitCommand}` |
@@ -139,8 +139,8 @@ process checks. Errors are MCP tool errors with a plain message.
   1. `running`: the run lock is live, or the process the server started
      (`spawned.json`) is alive with the same start time. `step` is from
      `state.json`, or `starting` before it exists.
-  2. `finished`: `response.json` exists; `outcome` and `error` come from
-     it. `resumable` when `state.json` exists and its step is not `done`.
+  2. `finished`: `response.json` exists; `outcome`, `error` and
+     `blockers` come from it. `resumable` when `state.json` exists and its step is not `done`.
   3. `cancelled` or `stopped`: `state.json` exists, its step is not
      `done`, and no run process is alive. `cancelled` when
      `cancelled.json` is newer than `state.json`, else `stopped`. Both are
@@ -438,7 +438,9 @@ Unknown keys are refused at every level.
 
 The `PipelineResponse` has `runId`, `outcome`, `branch`, `commit`,
 `worktreePath`, `openFindings`, `nits`, `rounds` (every agent call and
-check step), `totalCostUsd` and `error`.
+check step), `totalCostUsd`, `error` and `blockers`. `blockers` is present
+only when `outcome` is `blocked`: the last implementation call's
+`blockers`, which is empty when the run stopped for no progress.
 
 ## Subagents, caller prompt and skills
 

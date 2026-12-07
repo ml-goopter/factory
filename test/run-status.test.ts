@@ -158,6 +158,23 @@ void test('finished approved is not resumable', async () => {
   assert.equal(status.nits, 2);
 });
 
+void test('finished blocked reports blockers', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, ID_A, 'state.json', sampleState(ID_A, 'done'));
+  await put(runsDir, ID_A, 'response.json', {
+    ...sampleResponse(ID_A, 'blocked'),
+    blockers: ['need X'],
+  });
+  await put(runsDir, ID_B, 'state.json', sampleState(ID_B, 'done'));
+  await put(runsDir, ID_B, 'response.json', sampleResponse(ID_B, 'approved'));
+  const blocked = await readRunStatus(runsDir, ID_A);
+  assert.equal(blocked.outcome, 'blocked');
+  assert.deepEqual(blocked.blockers, ['need X']);
+  const approved = await readRunStatus(runsDir, ID_B);
+  assert.equal(approved.outcome, 'approved');
+  assert.equal('blockers' in approved, false);
+});
+
 void test('finished budget_exceeded with state at review is resumable', async () => {
   const runsDir = await tempRunsDir();
   await put(runsDir, ID_A, 'state.json', sampleState(ID_A, 'review'));

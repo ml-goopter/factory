@@ -380,6 +380,12 @@ export function buildResponse(
     totalCostUsd: state.spentUsd,
   };
   if (ending.commit !== undefined) response.commit = ending.commit;
+  if (ending.outcome === 'blocked') {
+    const last = state.rounds.at(-1);
+    response.blockers = last
+      ? latestImplementation(last).response.blockers
+      : [];
+  }
   if (
     (ending.outcome === 'error' || ending.error !== undefined) &&
     state.error !== undefined

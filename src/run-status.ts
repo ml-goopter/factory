@@ -28,6 +28,7 @@ export interface RunStatus {
   spentUsd?: number;
   outcome?: PipelineOutcome;
   error?: string;
+  blockers?: string[];
   openFindings: Finding[];
   nits: number;
   resumable: boolean;
@@ -184,21 +185,20 @@ export async function readRunStatus(
   const response = await optionalResponse(runsDir, runId);
   const state = await optionalState(runsDir, runId);
   if (response) {
-    return withRounds(
-      {
-        runId,
-        status: 'finished',
-        step: state?.step,
-        round: state?.round,
-        spentUsd: response.totalCostUsd,
-        outcome: response.outcome,
-        error: response.error,
-        openFindings: response.openFindings,
-        nits: response.nits.length,
-        resumable: state !== undefined && state.step !== 'done',
-      },
-      response.rounds,
-    );
+    const finished: RunStatus = {
+      runId,
+      status: 'finished',
+      step: state?.step,
+      round: state?.round,
+      spentUsd: response.totalCostUsd,
+      outcome: response.outcome,
+      error: response.error,
+      openFindings: response.openFindings,
+      nits: response.nits.length,
+      resumable: state !== undefined && state.step !== 'done',
+    };
+    if (response.blockers !== undefined) finished.blockers = response.blockers;
+    return withRounds(finished, response.rounds);
   }
   if (state && state.step !== 'done') {
     const stateTime = await mtimeMs(path.join(dir, 'state.json'));
