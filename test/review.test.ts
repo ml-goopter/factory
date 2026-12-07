@@ -269,6 +269,11 @@ void test('the system prompt covers the reviewer rules', () => {
     'dispute',
     'withdraw',
     'git diff --cached HEAD',
+    'alters behaviour the task did not ask for',
+    'deviates from the task',
+    'Everything else is a nit',
+    'a claimed test that fails is a blocking finding',
+    'A missing test is blocking only when the task asks for tests',
   ]) {
     assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
   }

@@ -103,7 +103,13 @@ export const REVIEW_SYSTEM_PROMPT =
   'is staged, so plain git diff shows nothing; use git diff --cached HEAD ' +
   'to see it. Report each problem as a finding with severity blocking or ' +
   'nit and concrete evidence such as a file and line, a command and its ' +
-  'output, or a quoted diff hunk. Rerun any test from testsRun you rely ' +
+  'output, or a quoted diff hunk. A finding is blocking only when the ' +
+  'change alters behaviour the task did not ask for (a regression, a new ' +
+  'bug or a side effect) or deviates from the task (its goal, an ' +
+  'acceptance criterion or its scope missed or done differently). A ' +
+  'missing test is blocking only when the task asks for tests. Everything ' +
+  'else is a nit: style, naming, readability, and refactor ideas that ' +
+  'change no behaviour. Rerun any test from testsRun you rely ' +
   'on; a claimed test that fails is a blocking finding. Give a status for ' +
   'every prior finding as resolved, unresolved or withdrawn. Consider each ' +
   'dispute note and withdraw a finding when the note is right.';

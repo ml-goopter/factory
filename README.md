@@ -427,7 +427,11 @@ Unknown keys are refused at every level.
   (`blocking`, `nit`), `category` (`correctness`, `acceptance`, `security`,
   `tests`, `design`, `style`), file, evidence and an optional fix; factory
   numbers them `F1`, `F2`, ... The reviewer marks each prior finding
-  `resolved`, `unresolved` or `withdrawn`.
+  `resolved`, `unresolved` or `withdrawn`. A finding is blocking only when
+  the change alters behaviour the task did not ask for or deviates from the
+  task's goal, acceptance criteria or scope, or a claimed test fails; a
+  missing test is blocking only when the task asks for tests, and
+  everything else is a nit.
 - **Commit.** The message is the task title, a blank line and
   `factory run <runId>`. factory first checks the worktree still matches
   the diff the checks saw.
