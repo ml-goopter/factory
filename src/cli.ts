@@ -11,8 +11,8 @@ import type {QueryFn} from './agent.js';
 import {answerBlockedRun} from './answer.js';
 import {validateCallerFiles} from './caller-files.js';
 import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
-import {PipelineRequestSchema} from './contracts.js';
-import type {PipelineRequest, PipelineResponse} from './contracts.js';
+import {AnswerBySchema, PipelineRequestSchema} from './contracts.js';
+import type {AnswerBy, PipelineRequest, PipelineResponse} from './contracts.js';
 import {resumeRun, runPipeline} from './orchestrator.js';
 import type {PipelineDeps} from './orchestrator.js';
 import {acquireRunLock, releaseRunLockSync} from './run-lock.js';
@@ -28,7 +28,7 @@ import {
 import {killAllShellChildren} from './shell.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text>] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
 const DEFAULT_WAIT_INTERVAL_MS = 5000;
 
 export interface CliDeps {
@@ -41,7 +41,7 @@ export interface CliDeps {
 
 type Command =
   | {kind: 'run'; requestFile: string; runId?: string}
-  | {kind: 'resume'; runId: string; answer?: string}
+  | {kind: 'resume'; runId: string; answer?: string; answeredBy?: AnswerBy}
   | {kind: 'wait'; runId: string; intervalMs: number}
   | {kind: 'serve-mcp'};
 
@@ -54,17 +54,24 @@ function parseArgs(argv: string[]): Command | undefined {
     }
     return undefined;
   }
-  if (command === 'resume' && args.length === 1) {
-    return {kind: 'resume', runId: args[0]};
-  }
-  if (command === 'resume' && args.length === 3 && args[1] === '--answer') {
-    return {kind: 'resume', runId: args[0], answer: args[2]};
+  if (command === 'resume') {
+    return parseResume(args);
   }
   if (command === 'wait') {
     return parseWait(args);
   }
   if (command === 'serve-mcp' && args.length === 0) return {kind: 'serve-mcp'};
   return undefined;
+}
+
+function parseResume(args: string[]): Command | undefined {
+  if (args.length === 1) return {kind: 'resume', runId: args[0]};
+  if (args.length < 3 || args[1] !== '--answer') return undefined;
+  const command = {kind: 'resume' as const, runId: args[0], answer: args[2]};
+  if (args.length === 3) return command;
+  if (args.length !== 5 || args[3] !== '--answered-by') return undefined;
+  const by = AnswerBySchema.safeParse(args[4]);
+  return by.success ? {...command, answeredBy: by.data} : undefined;
 }
 
 function parseWait(args: string[]): Command | undefined {
@@ -163,6 +170,7 @@ async function resume(
   runsDir: string,
   deps: PipelineDeps,
   answer?: string,
+  answeredBy?: AnswerBy,
 ): Promise<PipelineResponse> {
   if (!isRunId(runId)) {
     throw new Error(`Run ${runId} not found`);
@@ -173,7 +181,13 @@ async function resume(
     let state = await loadState(runsDir, runId);
     requireAbsoluteRepo(state.request);
     if (answer !== undefined) {
-      state = await answerBlockedRun(runsDir, runId, answer, new Date());
+      state = await answerBlockedRun(
+        runsDir,
+        runId,
+        answer,
+        new Date(),
+        answeredBy,
+      );
     }
     if (state.step !== 'done') {
       await archiveResponse(runsDir, runId);
@@ -236,7 +250,13 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
             runsDir,
             pipelineDeps,
           )
-        : await resume(command.runId, runsDir, pipelineDeps, command.answer);
+        : await resume(
+            command.runId,
+            runsDir,
+            pipelineDeps,
+            command.answer,
+            command.answeredBy,
+          );
     deps.stdout(`${JSON.stringify(response, null, 2)}\n`);
     return response.outcome === 'approved' ? 0 : 1;
   } catch (error) {

@@ -126,7 +126,7 @@ Report:
 
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
 - on `blocked`: every entry of `blockers`, in full. When the run stopped for no progress, `blockers` may be empty and `error` says why;
-- when the result has `answers`: each answer, with its round, and who gave it (you or the user, as you recorded when you sent it);
+- when the result has `answers`: each answer with its round and `by` (`session` when you wrote it, `user` when the user gave it; older answers have no `by`);
 - the number of rounds and the total cost (`totalCostUsd`);
 - when the run had a test gate, per round: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none (static checks or scope failed first, or no suites were gated), and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - per round, the number of factory-worker subagents that finished without an error (a denied, refused or failed Agent call is not counted): `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
@@ -152,9 +152,10 @@ git -C <repo> branch -D <branch>
 A `blocked` run can be continued with an answer. It keeps its worktree, branch, agent session and findings, and goes on with the next round; the answer reaches both agents.
 
 1. Read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
-2. If every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. Otherwise show the blockers to the user, ask for the answer, and use the user's words as the answer.
-3. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>"}`. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
-4. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, saying who answered (you or the user) and the answer, from `answers` in the result.
+2. You may answer on your own at most once per run. If the result's `answers` already holds one with `by` `session`, the run has blocked again after your own answer: do not answer again. Show the user the new blockers and your earlier answer, and ask for the answer.
+3. Otherwise, if every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. If not, show the blockers to the user, ask for the answer, and use the user's words as the answer.
+4. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "session"}` when you wrote the answer, or `"answeredBy": "user"` when the user gave it. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
+5. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, with each answer and its `by` from `answers` in the result.
 
 A run that stopped for no progress with no `blockers` can be answered the same way, with what the agent should do differently. A blocked run that has spent its budget cannot be answered; it needs a new run.
 

@@ -33,7 +33,7 @@ import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text>] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -489,6 +489,21 @@ void test('resume --answer reopens a blocked run and continues it', async () => 
   assert.equal(await exists(path.join(runFolder, 'pid')), false);
 });
 
+void test('resume --answered-by stores who answered', async () => {
+  const home = await runBlocked();
+  const {out, stdout} = capture();
+  const code = await main(
+    ['resume', RUN_ID, '--answer', 'hello.txt', '--answered-by', 'session'],
+    {queryFn: approving(), factoryHome: home, stdout},
+  );
+  assert.equal(code, 0, out.join(''));
+  const response = PipelineResponseSchema.parse(JSON.parse(out.join('')));
+  assert.deepEqual(
+    response.answers?.map(answer => [answer.text, answer.by]),
+    [['hello.txt', 'session']],
+  );
+});
+
 void test('resume --answer refuses a run that did not stop as blocked', async () => {
   const {repo, home} = await makeTarget('true');
   const requestFile = await writeRequest(home, repo);
@@ -531,6 +546,10 @@ void test('resume prints usage for a missing answer or another flag', async () =
   for (const argv of [
     ['resume', RUN_ID, '--answer'],
     ['resume', RUN_ID, '--other', 'x'],
+    ['resume', RUN_ID, '--answered-by', 'user'],
+    ['resume', RUN_ID, '--answer', 'x', '--answered-by', 'robot'],
+    ['resume', RUN_ID, '--answer', 'x', '--answered-by'],
+    ['resume', RUN_ID, '--answer', 'x', '--other', 'user'],
   ]) {
     const {out, stdout} = capture();
     const code = await main(argv, {

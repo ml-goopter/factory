@@ -623,6 +623,48 @@ void test('resume_pipeline with an answer reopens a blocked run and spawns resum
   assert.equal(await exists(lockPath(path.join(home, 'runs'), RUN_ID)), false);
 });
 
+void test('resume_pipeline stores answeredBy on the answer', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const {client, calls} = await connect(home);
+  json(
+    await call(client, 'resume_pipeline', {
+      runId: RUN_ID,
+      answer: 'use X',
+      answeredBy: 'user',
+    }),
+  );
+  assert.equal(calls.length, 1);
+  const state = JSON.parse(
+    await readFile(path.join(home, 'runs', RUN_ID, 'state.json'), 'utf8'),
+  ) as RunState;
+  assert.deepEqual(
+    state.answers?.map(answer => [answer.text, answer.by]),
+    [['use X', 'user']],
+  );
+});
+
+void test('resume_pipeline refuses an unknown answeredBy or one without an answer', async () => {
+  const home = await makeHome();
+  await writeBlockedRun(home);
+  const before = await runFiles(home);
+  const {client, calls} = await connect(home);
+  const unknown = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answer: 'use X',
+    answeredBy: 'robot',
+  });
+  assert.equal(unknown.isError, true);
+  const alone = await call(client, 'resume_pipeline', {
+    runId: RUN_ID,
+    answeredBy: 'user',
+  });
+  assert.equal(alone.isError, true);
+  assert.equal(text(alone), 'answeredBy needs an answer');
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await runFiles(home), before);
+});
+
 void test('resume_pipeline with an answer returns only runId without a cliPath', async () => {
   const home = await makeHome();
   await writeBlockedRun(home);

@@ -17,7 +17,11 @@ import {
 } from './cancel-escalation.js';
 import {answerBlockedRun, validateAnswer} from './answer.js';
 import {validateCallerFiles} from './caller-files.js';
-import {PipelineRequestSchema, RepoProfileSchema} from './contracts.js';
+import {
+  AnswerBySchema,
+  PipelineRequestSchema,
+  RepoProfileSchema,
+} from './contracts.js';
 import {
   profilePath,
   readRepoProfile,
@@ -234,11 +238,18 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     'resume_pipeline',
     {
       description:
-        'Resume a stopped, cancelled or unfinished run from its saved state in a detached process. With answer, reopen a run that ended blocked and continue it with that answer; the answer reaches both agents.',
-      inputSchema: {runId: z.string(), answer: z.string().optional()},
+        'Resume a stopped, cancelled or unfinished run from its saved state in a detached process. With answer, reopen a run that ended blocked and continue it with that answer; the answer reaches both agents. answeredBy (user or session) records who wrote the answer.',
+      inputSchema: {
+        runId: z.string(),
+        answer: z.string().optional(),
+        answeredBy: AnswerBySchema.optional(),
+      },
     },
-    async ({runId, answer}) => {
+    async ({runId, answer, answeredBy}) => {
       requireRunId(runId);
+      if (answeredBy !== undefined && answer === undefined) {
+        throw new Error('answeredBy needs an answer');
+      }
       await oneAtATime(async () => {
         const status = await readRunStatus(runsDir, runId);
         if (status.status === 'running') {
@@ -249,7 +260,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
           await requireCapacity();
           await acquireRunLock(runsDir, runId);
           try {
-            await answerBlockedRun(runsDir, runId, answer, now());
+            await answerBlockedRun(runsDir, runId, answer, now(), answeredBy);
           } finally {
             releaseRunLockSync(runsDir, runId);
           }

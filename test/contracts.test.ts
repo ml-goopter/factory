@@ -63,6 +63,38 @@ void test('a state.json without answers still parses', () => {
   );
 });
 
+void test('an answer records who gave it, optionally', () => {
+  const answer = {round: 2, text: 'use X', at: '2026-12-07T00:00:00.000Z'};
+  for (const by of ['user', 'session']) {
+    assert.ok(
+      RunStateSchema.safeParse({...validState, answers: [{...answer, by}]})
+        .success,
+      by,
+    );
+  }
+  assert.ok(
+    !RunStateSchema.safeParse({
+      ...validState,
+      answers: [{...answer, by: 'robot'}],
+    }).success,
+  );
+  const old = RunStateSchema.parse({...validState, answers: [answer]});
+  assert.equal('by' in old.answers![0], false);
+  assert.ok(
+    PipelineResponseSchema.safeParse({
+      runId: 'r',
+      outcome: 'approved',
+      branch: 'factory/t1',
+      worktreePath: '/w',
+      openFindings: [],
+      nits: [],
+      rounds: [],
+      totalCostUsd: 0,
+      answers: [answer, {...answer, by: 'user'}],
+    }).success,
+  );
+});
+
 void test('pipeline request parses without a budget', () => {
   const parsed = PipelineRequestSchema.parse(validRequest);
   assert.deepEqual(parsed.limits, {});

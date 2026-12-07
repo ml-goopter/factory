@@ -345,8 +345,16 @@ export const PipelineOutcomeSchema = z.enum([
 ]);
 export type PipelineOutcome = z.infer<typeof PipelineOutcomeSchema>;
 
+export const AnswerBySchema = z.enum(['user', 'session']);
+export type AnswerBy = z.infer<typeof AnswerBySchema>;
+
 export const AnswerSchema = z
-  .object({round: z.number(), text: z.string(), at: z.string()})
+  .object({
+    round: z.number(),
+    text: z.string(),
+    at: z.string(),
+    by: AnswerBySchema.optional(),
+  })
   .strict();
 export type Answer = z.infer<typeof AnswerSchema>;
 

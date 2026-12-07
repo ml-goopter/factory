@@ -247,6 +247,35 @@ void test('a second answer appends and archives the next response', async () => 
   );
 });
 
+void test('answering records who answered when given', async () => {
+  const runsDir = await tempRunsDir();
+  await put(runsDir, 'state.json', blockedState());
+  await put(runsDir, 'response.json', response('blocked'));
+  const result = await answerBlockedRun(
+    runsDir,
+    RUN_ID,
+    'use X',
+    NOW,
+    'session',
+  );
+  assert.deepEqual(result.answers, [
+    {round: 4, text: 'use X', at: NOW.toISOString(), by: 'session'},
+  ]);
+  assert.deepEqual((await loadState(runsDir, RUN_ID)).answers, result.answers);
+});
+
+void test('an old answer without by still loads and is kept', async () => {
+  const runsDir = await tempRunsDir();
+  const old = {round: 3, text: 'old', at: '2026-12-06T00:00:00.000Z'};
+  await put(runsDir, 'state.json', blockedState({answers: [old]}));
+  await put(runsDir, 'response.json', response('blocked'));
+  const result = await answerBlockedRun(runsDir, RUN_ID, 'new', NOW, 'user');
+  assert.deepEqual(result.answers, [
+    old,
+    {round: 4, text: 'new', at: NOW.toISOString(), by: 'user'},
+  ]);
+});
+
 void test('an old state without answers gets the answer list', async () => {
   const runsDir = await tempRunsDir();
   const state = blockedState();

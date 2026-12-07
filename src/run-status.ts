@@ -72,7 +72,7 @@ async function optionalState(
   return loadState(runsDir, runId);
 }
 
-async function optionalResponse(
+export async function optionalResponse(
   runsDir: string,
   runId: string,
 ): Promise<PipelineResponse | undefined> {
