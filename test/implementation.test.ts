@@ -128,11 +128,11 @@ void test('round 1 prompt carries the whole request under a Task heading', async
 
 void test('a resumed prompt carries guidance only when present', () => {
   const withGuidance = renderImplementationPrompt(
-    {...request(2), guidance: ['g']},
+    {...request(2), guidance: ['name it zebra-quokka']},
     true,
   );
   assert.ok(withGuidance.includes('"guidance"'));
-  assert.ok(withGuidance.includes('g'));
+  assert.ok(withGuidance.includes('name it zebra-quokka'));
   assert.ok(!renderImplementationPrompt(request(2), true).includes('guidance'));
 });
 

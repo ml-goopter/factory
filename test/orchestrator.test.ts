@@ -643,6 +643,52 @@ void test('answers reach the implementation and review requests', async () => {
   assert.equal(call.options?.resume, 'impl-sess');
 });
 
+void test('a static retry request carries guidance', async () => {
+  const {repo, home} = await setup();
+  const blocked = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    return implemented({status: 'blocked', blockers: ['which name?']});
+  });
+  const first = await runPipeline(request(repo), {
+    queryFn: blocked,
+    factoryHome: home,
+  });
+  const runsDir = path.join(home, 'runs');
+  const state = await loadState(runsDir, first.runId);
+  state.answers = [
+    {round: 2, text: 'retry answer', at: '2026-12-07T00:00:00.000Z'},
+  ];
+  state.round = 2;
+  state.step = 'implementation';
+  await saveState(runsDir, state);
+  let implementations = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({});
+    implementations += 1;
+    const bad = path.join(call.options!.cwd!, 'bad.txt');
+    if (implementations === 1) {
+      await writeFile(bad, 'bad\n');
+    } else {
+      await rm(bad, {force: true});
+      await writeGreeting(call);
+    }
+    return implemented();
+  });
+  const response = await resumeRun(first.runId, {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const round = response.rounds.find(r => r.round === 2);
+  assert.ok(round?.staticRetry);
+  assert.deepEqual(round.staticRetry.implementation.request.guidance, [
+    'retry answer',
+  ]);
+  assert.ok(
+    fake.calls.filter(c => !isReview(c))[1].prompt.includes('retry answer'),
+  );
+});
+
 void test('a run without answers sends no guidance or clarifications', async () => {
   const {repo, home} = await setup();
   const fake = fakeQuery(async call => {
