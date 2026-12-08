@@ -22,6 +22,9 @@ import {
   PipelineRequestSchema,
   RepoProfileSchema,
 } from './contracts.js';
+import {resolveFactoryHome} from './factory-home.js';
+import {checkHealth} from './health.js';
+import type {HealthReport} from './health.js';
 import {
   profilePath,
   readRepoProfile,
@@ -48,6 +51,7 @@ export interface McpDeps {
   sigkillAfterMs?: number;
   now?: () => Date;
   cliPath?: string;
+  checkHealth?: () => Promise<HealthReport>;
 }
 
 const DEFAULT_MAX_RUNS = 20;
@@ -316,6 +320,16 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
   );
 
+  server.registerTool(
+    'factory_health',
+    {
+      description:
+        'Check the factory setup: Node version, an up-to-date build, a writable FACTORY_HOME, a Claude login for the Agent SDK, git with a global user.name and user.email, and claude on PATH (a warning only). Returns {ok, checks: [{name, ok, level, detail, fix?}]}; ok is false when any error-level check fails.',
+      inputSchema: {},
+    },
+    async () => jsonResult(await (deps.checkHealth ?? checkHealth)()),
+  );
+
   return server;
 }
 
@@ -327,7 +341,9 @@ function maxRunsFromEnv(): number {
     : DEFAULT_MAX_RUNS;
 }
 
-export async function serveMcp(factoryHome: string): Promise<void> {
+export async function serveMcp(
+  factoryHome: string = resolveFactoryHome(process.env).path,
+): Promise<void> {
   const home = path.resolve(factoryHome);
   const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
   const server = createFactoryServer({

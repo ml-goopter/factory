@@ -13,6 +13,9 @@ import {validateCallerFiles} from './caller-files.js';
 import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
 import {AnswerBySchema, PipelineRequestSchema} from './contracts.js';
 import type {AnswerBy, PipelineRequest, PipelineResponse} from './contracts.js';
+import {resolveFactoryHome} from './factory-home.js';
+import {checkHealth, formatCheck} from './health.js';
+import type {HealthReport} from './health.js';
 import {resumeRun, runPipeline} from './orchestrator.js';
 import type {PipelineDeps} from './orchestrator.js';
 import {acquireRunLock, releaseRunLockSync} from './run-lock.js';
@@ -28,7 +31,7 @@ import {
 import {killAllShellChildren} from './shell.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp | factory doctor';
 const DEFAULT_WAIT_INTERVAL_MS = 5000;
 
 export interface CliDeps {
@@ -37,13 +40,15 @@ export interface CliDeps {
   stdout: (s: string) => void;
   serveMcp?: (factoryHome: string) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
+  checkHealth?: () => Promise<HealthReport>;
 }
 
 type Command =
   | {kind: 'run'; requestFile: string; runId?: string}
   | {kind: 'resume'; runId: string; answer?: string; answeredBy?: AnswerBy}
   | {kind: 'wait'; runId: string; intervalMs: number}
-  | {kind: 'serve-mcp'};
+  | {kind: 'serve-mcp'}
+  | {kind: 'doctor'};
 
 function parseArgs(argv: string[]): Command | undefined {
   const [command, ...args] = argv;
@@ -61,6 +66,7 @@ function parseArgs(argv: string[]): Command | undefined {
     return parseWait(args);
   }
   if (command === 'serve-mcp' && args.length === 0) return {kind: 'serve-mcp'};
+  if (command === 'doctor' && args.length === 0) return {kind: 'doctor'};
   return undefined;
 }
 
@@ -233,6 +239,11 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     await serve(deps.factoryHome);
     return 0;
   }
+  if (command.kind === 'doctor') {
+    const report = await (deps.checkHealth ?? checkHealth)();
+    for (const check of report.checks) deps.stdout(`${formatCheck(check)}\n`);
+    return report.ok ? 0 : 1;
+  }
   const pipelineDeps: PipelineDeps = {
     queryFn: deps.queryFn,
     factoryHome: deps.factoryHome,
@@ -279,7 +290,7 @@ function isEntryPoint(): boolean {
 if (isEntryPoint()) {
   process.exitCode = await main(process.argv.slice(2), {
     queryFn: query,
-    factoryHome: process.env.FACTORY_HOME ?? process.cwd(),
+    factoryHome: resolveFactoryHome(process.env).path,
     stdout: s => process.stdout.write(s),
   });
 }

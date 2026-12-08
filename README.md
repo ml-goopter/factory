@@ -41,14 +41,17 @@ your factory checkout.
 cd <factory>
 npm ci
 npm run build
-claude mcp add --scope user factory -e FACTORY_HOME=<factory> -- node <factory>/build/src/cli.js serve-mcp
+node build/src/cli.js doctor
+claude mcp add --scope user factory -- node <factory>/build/src/cli.js serve-mcp
 mkdir -p ~/.claude/skills
 ln -s <factory>/skills/factory-implement ~/.claude/skills/factory-implement
 ln -s <factory>/skills/factory-runs ~/.claude/skills/factory-runs
 ```
 
-This registers the `factory` MCP server for all your projects and links the
-two skills. Rebuild after pulling factory changes. Then, in a Claude Code
+`doctor` checks the setup and prints one line per check with a fix for each
+failure (see [CLI](#cli)); fix those before you go on. The rest registers
+the `factory` MCP server for all your projects and links the two skills.
+Rebuild after pulling factory changes. Then, in a Claude Code
 session in any git repo:
 
 ```text
@@ -56,10 +59,12 @@ session in any git repo:
 /factory-runs
 ```
 
-For one repo only, put the same server in that repo's `.mcp.json`
-(`"command": "node"`, `"args": ["<factory>/build/src/cli.js", "serve-mcp"]`,
-`"env": {"FACTORY_HOME": "<factory>"}`). Every session with the same
-`FACTORY_HOME` sees the same runs. For work on factory itself,
+`FACTORY_HOME` is optional: unset, runs and worktrees go under `<factory>`
+(the package root), never into the directory the server starts in. Set it
+(`-e FACTORY_HOME=<dir>`) to keep them elsewhere. For one repo only, put the
+same server in that repo's `.mcp.json` (`"command": "node"`,
+`"args": ["<factory>/build/src/cli.js", "serve-mcp"]`). Every session with
+the same `FACTORY_HOME` sees the same runs. For work on factory itself,
 `npm run check` runs the type check, lint and tests.
 
 ## Using factory
@@ -105,6 +110,7 @@ Cleanup commands are shown, never run.
 | `factory resume <runId> [--answer <text> [--answered-by user\|session]]` | Continues a run where it stopped (see [Resume](#resume)) and prints the response. With `--answer`, reopens a `blocked` run with that answer first; `--answered-by` records who wrote it. |
 | `factory wait <runId> [--interval <ms>]` | Blocks until the run is not `running`, prints its status (as `pipeline_status`) and exits 0. Checks every 5000 ms by default; no timeout. Also sends the [cancel](#cancel) SIGKILL follow-up. |
 | `factory serve-mcp` | Runs the MCP server on stdio. |
+| `factory doctor` | Checks the setup and prints one line per check: `PASS`, `FAIL` or `WARN`, the check name, what it found and, for a failure, `Fix:` and what to do. Exits 0 when no check fails, 1 otherwise. |
 
 - Exit codes for `run` and `resume`: 0 for `approved`, 1 for any other
   outcome or an error, 2 for bad arguments (the usage line is printed).
@@ -114,8 +120,19 @@ Cleanup commands are shown, never run.
   `repo.path` is absolute, the run ID, the caller files and that the run ID
   is unused.
 - Without a linked `bin`, use `npm start -- run request.json`. npm runs from
-  the package root, so a relative request path and the `FACTORY_HOME`
-  fallback resolve there.
+  the package root, so a relative request path resolves there.
+
+`factory doctor` (and the `factory_health` tool) runs these checks, all at
+once; only `claude-cli` is a warning, the rest fail the run:
+
+| Check | Passes when | Fix on failure |
+| --- | --- | --- |
+| `node` | Node is 22 or later. | Install Node 22 or later. |
+| `build` | `build/src/cli.js` exists and is not older than any `src/**/*.ts`. | `npm run build` in the package root. |
+| `factory-home` | The resolved `FACTORY_HOME` (shown with its source: `from FACTORY_HOME` or `default: package root`) is a writable folder, or does not exist yet under a writable one. | Make it writable, or set `FACTORY_HOME` to a writable folder. |
+| `claude-login` | The Agent SDK has a login: `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` is set, or Claude Code is logged in (`.credentials.json` in `CLAUDE_CONFIG_DIR` or `~/.claude`, or an `oauthAccount` in `.claude.json` in `CLAUDE_CONFIG_DIR` or `~`, where the macOS Keychain login is recorded). Read from the environment and files only; no network. | Log in with `claude` and `/login`, or set one of the two variables. |
+| `git` | `git` is on `PATH` and global `user.name` and `user.email` are set. | Install git; `git config --global user.name "<name>"` and the same for `user.email`. |
+| `claude-cli` | `claude` is on `PATH`. A warning only: runs use the Agent SDK, but the skills and the MCP registration need Claude Code. | Install Claude Code. |
 
 ### MCP tools
 
@@ -134,6 +151,7 @@ process checks. Errors are MCP tool errors with a plain message.
 | `list_runs` | `{limit?}` (1 to 100, default 20) | `[{runId, taskId?, title?, status, step?, outcome?}]`, newest first. |
 | `get_repo_profile` | `{repoPath}` | `{path, exists, profile?, error?}` |
 | `save_repo_profile` | `{repoPath, profile}` | `{path}` |
+| `factory_health` | `{}` | `{ok, checks: [{name, ok, level, detail, fix?}]}`: the `factory doctor` checks (see [CLI](#cli)). `level` is `error` or `warning`; `ok` is false when an `error` check fails. |
 
 - **`start_pipeline`** checks the request schema (the error lists the
   problems), that `repo.path` is absolute, the caller files and the run
@@ -629,7 +647,9 @@ Accepted, not guarded:
 
 ## Runs on disk
 
-The factory root is `FACTORY_HOME`, or the current directory. Keep it on a
+The factory root is `FACTORY_HOME`, or factory's package root (the folder
+that holds `build/`) when it is unset or empty; never the current
+directory, which under a host may be the target repo. Keep it on a
 local filesystem: the run lock uses a hard link, which some network
 filesystems lack. `runs/` and `work/` are git-ignored.
 
@@ -648,7 +668,7 @@ filesystems lack. `runs/` and `work/` are git-ignored.
 
 | Environment variable | Used by | Meaning |
 | --- | --- | --- |
-| `FACTORY_HOME` | CLI, MCP server | Factory root. Default: the current directory. |
+| `FACTORY_HOME` | CLI, MCP server | Optional factory root, used as given. Default: the package root. |
 | `FACTORY_MAX_RUNS` | MCP server | Run cap. Default 20, also for a value that is not a positive integer. |
 
 ### Run lock
