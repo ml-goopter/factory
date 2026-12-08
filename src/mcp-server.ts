@@ -41,6 +41,7 @@ import {
   saveRequest,
   writeJsonAtomic,
 } from './run-store.js';
+import {registerSkillPrompts} from './skill-prompts.js';
 
 export type Spawner = (args: string[], logFile: string) => number;
 
@@ -341,6 +342,8 @@ export function createFactoryServer(deps: McpDeps): McpServer {
         )(),
       ),
   );
+
+  registerSkillPrompts(server);
 
   return server;
 }

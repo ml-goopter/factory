@@ -89,8 +89,18 @@ factory itself, `npm run check` runs the type check, lint and tests.
 ### Claude Code skills
 
 The skills in `skills/` are installed as under [Quick start](#quick-start).
-They call the tools as `mcp__factory__<tool>` and hold no paths into
-factory; the `waitCommand` the server returns supplies them.
+They name the tools by bare name (`start_pipeline`, `pipeline_status`,
+...) and accept whatever prefix the client adds, such as Claude Code's
+`mcp__factory__` or another tool gateway's; they stop with "not
+registered" only when no tool with those bare names is available under any
+prefix. They hold no paths into factory; the `waitCommand` the server
+returns supplies them.
+
+For clients without skill support, the MCP server also serves both skills
+as prompts: `factory-implement` (argument `request`) and `factory-runs`
+(optional argument `args`, as after `/factory-runs`). Each returns the
+skill's `SKILL.md` without its frontmatter, read from factory's `skills/`
+folder when the prompt is fetched, followed by `ARGUMENTS: <argument>`.
 
 `/factory-implement <request>` turns a plain request into a task for the
 session's repo (the git root, on the current branch):
