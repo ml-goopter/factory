@@ -42,17 +42,16 @@ cd <factory>
 npm ci
 npm run build
 node build/src/cli.js doctor
-claude mcp add --scope user factory -- node <factory>/build/src/cli.js serve-mcp
-mkdir -p ~/.claude/skills
-ln -s <factory>/skills/factory-implement ~/.claude/skills/factory-implement
-ln -s <factory>/skills/factory-runs ~/.claude/skills/factory-runs
+node build/src/cli.js install --claude-code
 ```
 
 `doctor` checks the setup and prints one line per check with a fix for each
-failure (see [CLI](#cli)); fix those before you go on. The rest registers
-the `factory` MCP server for all your projects and links the two skills.
-Rebuild after pulling factory changes. Then, in a Claude Code
-session in any git repo:
+failure (see [CLI](#cli)); fix those before you go on.
+`install --claude-code` runs `claude mcp add --scope user` for the
+`factory` server with the absolute paths of this Node and of
+`build/src/cli.js`, and links the two skills into `~/.claude/skills`. Add
+`--dry-run` to see the command and links first. Rebuild after pulling
+factory changes. Then, in a Claude Code session in any git repo:
 
 ```text
 /factory-implement add a hello() function to src/greet.ts that returns 'hello'
@@ -61,11 +60,29 @@ session in any git repo:
 
 `FACTORY_HOME` is optional: unset, runs and worktrees go under `<factory>`
 (the package root), never into the directory the server starts in. Set it
-(`-e FACTORY_HOME=<dir>`) to keep them elsewhere. For one repo only, put the
-same server in that repo's `.mcp.json` (`"command": "node"`,
-`"args": ["<factory>/build/src/cli.js", "serve-mcp"]`). Every session with
-the same `FACTORY_HOME` sees the same runs. For work on factory itself,
-`npm run check` runs the type check, lint and tests.
+to keep them elsewhere; `install` records the value it finds in the
+environment.
+
+The commands below use `factory` for `node <factory>/build/src/cli.js`.
+
+- For one repo only, run `factory install --claude-code --scope project` in
+  that repo: the server goes into its `.mcp.json` and the skills into its
+  `.claude/skills`.
+- Links that are already right are left alone. A different file or link at
+  a skill's path is never overwritten: install says which one and changes
+  nothing. If `factory` is already registered, `claude mcp add` fails;
+  remove it with `claude mcp remove --scope <scope> factory` and run install
+  again.
+- For any other client that takes an `mcpServers` block,
+  `factory install --mcp-json` prints one, usable as `.mcp.json` or with
+  `claude --mcp-config`.
+- For Paperclip, `factory install --paperclip` prints the request body of a
+  stdio command template (`command`, `args`, `envKeys` and the server's
+  `tools`); create the template, map the draft connection to it and install
+  it on the agent.
+
+Every session with the same `FACTORY_HOME` sees the same runs. For work on
+factory itself, `npm run check` runs the type check, lint and tests.
 
 ## Using factory
 
@@ -111,9 +128,14 @@ Cleanup commands are shown, never run.
 | `factory wait <runId> [--interval <ms>]` | Blocks until the run is not `running`, prints its status (as `pipeline_status`) and exits 0. Checks every 5000 ms by default; no timeout. Also sends the [cancel](#cancel) SIGKILL follow-up. |
 | `factory serve-mcp` | Runs the MCP server on stdio. |
 | `factory doctor` | Checks the setup and prints one line per check: `PASS`, `FAIL` or `WARN`, the check name, what it found and, for a failure, `Fix:` and what to do. Exits 0 when no check fails, 1 otherwise. |
+| `factory install --claude-code [--scope user\|project] [--dry-run]` | Registers the MCP server with `claude mcp add` (default scope `user`) and links the skills into `~/.claude/skills`, or `.claude/skills` of the current directory for `project`. Never overwrites a different file or link. `--dry-run` only prints what it would do. See [Quick start](#quick-start). |
+| `factory install --mcp-json` | Prints `{"mcpServers": {"factory": {...}}}` with absolute paths and `FACTORY_HOME`. |
+| `factory install --paperclip` | Prints a Paperclip stdio command template request body with every server tool, and the next steps on stderr. |
 
 - Exit codes for `run` and `resume`: 0 for `approved`, 1 for any other
   outcome or an error, 2 for bad arguments (the usage line is printed).
+  `install` exits 0 on success, 1 on a refusal or a failed `claude mcp add`,
+  2 for a missing or unknown target.
 - A run that fails during setup still prints JSON with outcome `error`. A
   thrown error (bad request file, unknown run ID) prints `Error: <message>`.
 - Before it makes a run folder, `run` checks the request schema, that
