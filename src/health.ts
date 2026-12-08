@@ -39,6 +39,7 @@ export interface HealthFs {
 export interface ExecResult {
   ok: boolean;
   stdout: string;
+  notFound?: boolean;
 }
 
 /** Runs a program without a shell; ok is false when it cannot start or exits non-zero. */
@@ -51,6 +52,7 @@ export interface HealthDeps {
   homeDir: string;
   fs: HealthFs;
   exec: HealthExec;
+  factoryHome?: string;
 }
 
 const MIN_NODE_MAJOR = 22;
@@ -133,9 +135,13 @@ async function nearestExisting(
 
 export async function checkFactoryHome(deps: HealthDeps): Promise<HealthCheck> {
   const home = resolveFactoryHome(deps.env, deps.packageRoot);
-  const resolved = path.resolve(home.path);
+  const resolved = path.resolve(deps.factoryHome ?? home.path);
   const source =
-    home.source === 'env' ? 'from FACTORY_HOME' : 'default: package root';
+    resolved !== path.resolve(home.path)
+      ? 'as configured'
+      : home.source === 'env'
+        ? 'from FACTORY_HOME'
+        : 'default: package root';
   const found = `${resolved} (${source})`;
   const existing = await nearestExisting(deps, resolved);
   if (existing === undefined) {
@@ -236,10 +242,18 @@ export async function checkClaudeCli(deps: HealthDeps): Promise<HealthCheck> {
   if (version.ok) {
     return pass('claude-cli', `claude ${version.stdout.trim()}`, 'warning');
   }
+  if (version.notFound === true) {
+    return fail(
+      'claude-cli',
+      'claude not found on PATH; runs still work, but the skills and the MCP registration need Claude Code',
+      'Install Claude Code: npm install -g @anthropic-ai/claude-code',
+      'warning',
+    );
+  }
   return fail(
     'claude-cli',
-    'claude not found on PATH; runs still work, but the skills and the MCP registration need Claude Code',
-    'Install Claude Code: npm install -g @anthropic-ai/claude-code',
+    'claude --version failed or timed out',
+    'Run claude --version by hand and fix what it reports.',
     'warning',
   );
 }
@@ -365,16 +379,24 @@ export function nodeHealthExec(env: NodeJS.ProcessEnv): HealthExec {
         file,
         args,
         {env, timeout: EXEC_TIMEOUT_MS, encoding: 'utf8'},
-        (error, stdout) => resolve({ok: error === null, stdout}),
+        (error, stdout) =>
+          resolve({
+            ok: error === null,
+            stdout,
+            notFound:
+              (error as NodeJS.ErrnoException | null)?.code === 'ENOENT',
+          }),
       );
     });
 }
 
 export function defaultHealthDeps(
   env: NodeJS.ProcessEnv = process.env,
+  factoryHome?: string,
 ): HealthDeps {
   return {
     env,
+    factoryHome,
     nodeVersion: process.version,
     packageRoot: PACKAGE_ROOT,
     homeDir: os.homedir(),
@@ -385,6 +407,7 @@ export function defaultHealthDeps(
 
 export function checkHealth(
   env: NodeJS.ProcessEnv = process.env,
+  factoryHome?: string,
 ): Promise<HealthReport> {
-  return runHealthChecks(defaultHealthDeps(env));
+  return runHealthChecks(defaultHealthDeps(env, factoryHome));
 }

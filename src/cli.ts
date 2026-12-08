@@ -240,7 +240,9 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
     return 0;
   }
   if (command.kind === 'doctor') {
-    const report = await (deps.checkHealth ?? checkHealth)();
+    const report = await (
+      deps.checkHealth ?? (() => checkHealth(process.env, deps.factoryHome))
+    )();
     for (const check of report.checks) deps.stdout(`${formatCheck(check)}\n`);
     return report.ok ? 0 : 1;
   }

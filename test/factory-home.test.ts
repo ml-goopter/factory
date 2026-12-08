@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import {test} from 'node:test';
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 
 import {
   PACKAGE_ROOT,
@@ -39,7 +39,7 @@ void test('the package root is two levels up from build/src', () => {
 });
 
 void test('PACKAGE_ROOT is the folder that holds build/', () => {
-  const testDir = path.dirname(new URL(import.meta.url).pathname);
+  const testDir = path.dirname(fileURLToPath(import.meta.url));
   assert.equal(PACKAGE_ROOT, path.resolve(testDir, '..', '..'));
   assert.deepEqual(resolveFactoryHome({}), {
     path: PACKAGE_ROOT,

@@ -327,7 +327,12 @@ export function createFactoryServer(deps: McpDeps): McpServer {
         'Check the factory setup: Node version, an up-to-date build, a writable FACTORY_HOME, a Claude login for the Agent SDK, git with a global user.name and user.email, and claude on PATH (a warning only). Returns {ok, checks: [{name, ok, level, detail, fix?}]}; ok is false when any error-level check fails.',
       inputSchema: {},
     },
-    async () => jsonResult(await (deps.checkHealth ?? checkHealth)()),
+    async () =>
+      jsonResult(
+        await (
+          deps.checkHealth ?? (() => checkHealth(process.env, deps.factoryHome))
+        )(),
+      ),
   );
 
   return server;

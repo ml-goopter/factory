@@ -155,6 +155,18 @@ void test('factory-home reports FACTORY_HOME from the environment', async () => 
   assert.match(check.detail, /^\/srv\/fh \(from FACTORY_HOME\)/);
 });
 
+void test('factory-home checks the home it is given, not the env', async () => {
+  const check = await checkFactoryHome(
+    deps({
+      env: {FACTORY_HOME: '/srv/fh'},
+      factoryHome: '/srv/given',
+      fs: fakeFs({'/srv/given': {dir: true, writable: true}}),
+    }),
+  );
+  assert.equal(check.ok, true, check.detail);
+  assert.match(check.detail, /^\/srv\/given \(as configured\)/);
+});
+
 void test('factory-home passes when a missing folder has a writable parent', async () => {
   const check = await checkFactoryHome(
     deps({
@@ -304,6 +316,19 @@ void test('claude-cli is a warning: passes on PATH, warns when missing', async (
   assert.ok(missing.fix);
 });
 
+void test('claude-cli tells a missing claude from a failing one', async () => {
+  const missing = await checkClaudeCli(
+    deps({
+      exec: fakeExec({
+        'claude --version': {ok: false, stdout: '', notFound: true},
+      }),
+    }),
+  );
+  assert.match(missing.detail, /not found on PATH/);
+  const failing = await checkClaudeCli(deps({exec: fakeExec({})}));
+  assert.match(failing.detail, /failed or timed out/);
+});
+
 void test('the report is ok when every error-level check passes', async () => {
   const report = await runHealthChecks(deps());
   assert.equal(report.ok, true);
@@ -395,12 +420,14 @@ void test('the real fs and exec deps report files, folders and exit codes', asyn
   assert.deepEqual(await exec(process.execPath, ['-e', 'console.log(1)']), {
     ok: true,
     stdout: '1\n',
+    notFound: false,
   });
-  assert.equal(
-    (await exec(process.execPath, ['-e', 'process.exit(3)'])).ok,
-    false,
-  );
-  assert.equal((await exec('factory-no-such-program', [])).ok, false);
+  const exited = await exec(process.execPath, ['-e', 'process.exit(3)']);
+  assert.equal(exited.ok, false);
+  assert.equal(exited.notFound, false);
+  const missing = await exec('factory-no-such-program', []);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.notFound, true);
 });
 
 function eacces(file: string): Error {
