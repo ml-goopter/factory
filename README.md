@@ -63,26 +63,65 @@ factory changes. Then, in a Claude Code session in any git repo:
 to keep them elsewhere; `install` records the value it finds in the
 environment.
 
-The commands below use `factory` for `node <factory>/build/src/cli.js`.
-
-- For one repo only, run `factory install --claude-code --scope project` in
-  that repo: the server goes into its `.mcp.json` and the skills into its
-  `.claude/skills`.
-- Links that are already right are left alone. A different file or link at
-  a skill's path is never overwritten: install says which one and changes
-  nothing. If `factory` is already registered, `claude mcp add` fails;
-  remove it with `claude mcp remove --scope <scope> factory` and run install
-  again.
-- For any other client that takes an `mcpServers` block,
-  `factory install --mcp-json` prints one, usable as `.mcp.json` or with
-  `claude --mcp-config`.
-- For Paperclip, `factory install --paperclip` prints the request body of a
-  stdio command template (`command`, `args`, `envKeys` and the server's
-  `tools`); create the template, map the draft connection to it and install
-  it on the agent.
+For one repo only, run `node <factory>/build/src/cli.js install
+--claude-code --scope project` in that repo: the server goes into its
+`.mcp.json` and the skills into its `.claude/skills`. Links that are already
+right are left alone. A different file or link at a skill's path is never
+overwritten: install says which one and changes nothing. If `factory` is
+already registered, `claude mcp add` fails and no skills are linked; remove
+it with `claude mcp remove --scope <scope> factory` and run install again.
 
 Every session with the same `FACTORY_HOME` sees the same runs. For work on
 factory itself, `npm run check` runs the type check, lint and tests.
+
+## Other clients and hosts
+
+The commands in this section use `factory` for
+`node <factory>/build/src/cli.js`. Run them on the machine where the agents
+that call factory run, as the user they run as: a stdio server runs on the
+client's machine, and factory's worktrees go next to repos on that machine.
+
+On a new host:
+
+1. Install Node 22 or later and Claude Code, clone factory, then run
+   `npm ci` and `npm run build`.
+2. Run `factory doctor` and fix every `FAIL`. factory's own agents need a
+   Claude login on that machine: `ANTHROPIC_API_KEY`,
+   `CLAUDE_CODE_OAUTH_TOKEN`, or a Claude Code login (`claude`, then
+   `/login`). The calling agent's login is not passed on to them.
+3. Set `git config --global user.name` and `user.email`: factory commits
+   to `factory/<task.id>`.
+4. Register the server with the client (below).
+5. Have the client call `factory_health`. It returns the same checks as
+   `doctor`, from the server's own environment, so it shows what the server
+   sees rather than what your shell sees.
+
+### Any client that takes an `mcpServers` block
+
+`factory install --mcp-json` prints one with absolute paths and
+`FACTORY_HOME`. Save it as the repo's `.mcp.json`, or pass it to Claude Code
+with `claude --mcp-config <file>`.
+
+### Paperclip
+
+A Paperclip agent can use factory in three ways. All need the host set up
+as above, on the machine where Paperclip runs its agents.
+
+| Way | Use it when | How |
+| --- | --- | --- |
+| `--mcp-config` in the agent's `extraArgs` | The agent is a Claude Code agent (`claude_local`) and you can edit its adapter config. No admin step. | Save `factory install --mcp-json` to a file, then set `adapterConfig.extraArgs` to `["--mcp-config", "<file>"]`. Claude loads servers passed with `--mcp-config` even under `--strict-mcp-config`; have the agent call `factory_health` to confirm it sees factory. |
+| "MCP server URL" connector | You want factory managed as a Paperclip connector. | Run `serve-mcp --http` and add the connector with "Key or token" sign-in; see [HTTP mode](#http-mode). |
+| Approved stdio command template | Your Paperclip admins require approved commands. A pasted stdio config stays a draft until it maps to one. | `factory install --paperclip` prints the template body (`command`, `args`, `envKeys` and every tool). A board user creates the template; then map the draft connection to it and install it on the agent. |
+
+Host MCP config (`claude mcp add --scope user`, `.mcp.json`) is not enough
+on its own: Paperclip Runner agents use an isolated home, and the CLI engine
+starts Claude with `--strict-mcp-config` when Paperclip attaches servers of
+its own.
+
+To give the agent the workflows, add `skills/factory-implement` and
+`skills/factory-runs` as company skills and attach them to the agent, or let
+it fetch the `factory-implement` and `factory-runs` prompts. The skills
+accept the tool names Paperclip's gateway gives the tools.
 
 ## Using factory
 
@@ -979,6 +1018,16 @@ the schema problems as the message.
 | `Host <host> is not a loopback address; add --allow-remote to listen on it` | A non-loopback `--host` without `--allow-remote`. |
 
 ## Troubleshooting
+
+**Anything about setup.** Run `factory doctor`, or have the client call
+`factory_health`. Each failed check comes with a fix. `factory-home` shows
+which folder runs go to and why; `claude-login` is the usual cause of runs
+that fail at once on a new host.
+
+**The client lists no factory tools.** The server is not registered with
+that client, or the client ignores the config it was registered in. For
+Claude Code check `claude mcp list` from the repo; for Paperclip see
+[Paperclip](#paperclip).
 
 **Agents stop at launch with a schema error.** factory passes agents a JSON
 Schema draft-07 output schema, because the installed Claude Code cannot
