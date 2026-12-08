@@ -33,7 +33,7 @@ import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp [--http [--host <host>] [--port <port>] [--token-file <path>] [--allow-remote]] | factory doctor | factory install --claude-code [--scope user|project] [--dry-run] | factory install --mcp-json | factory install --paperclip';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -374,6 +374,197 @@ void test('serve-mcp with extra arguments prints usage', async () => {
   });
   assert.equal(code, 2);
   assert.equal(out.join(''), `${USAGE}\n`);
+});
+
+void test('doctor prints one line per check and exits 0 when all pass', async () => {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const code = await main(['doctor'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    checkHealth: async () => ({
+      ok: true,
+      checks: [
+        {name: 'node', ok: true, level: 'error', detail: 'Node v22.3.0'},
+        {
+          name: 'claude-cli',
+          ok: false,
+          level: 'warning',
+          detail: 'claude not found on PATH',
+          fix: 'Install Claude Code.',
+        },
+      ],
+    }),
+  });
+  assert.equal(code, 0);
+  assert.equal(
+    out.join(''),
+    'PASS node: Node v22.3.0\n' +
+      'WARN claude-cli: claude not found on PATH Fix: Install Claude Code.\n',
+  );
+});
+
+void test('doctor exits 1 when a check fails', async () => {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const code = await main(['doctor'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    checkHealth: async () => ({
+      ok: false,
+      checks: [
+        {
+          name: 'git',
+          ok: false,
+          level: 'error',
+          detail: 'git not found on PATH',
+          fix: 'Install git.',
+        },
+      ],
+    }),
+  });
+  assert.equal(code, 1);
+  assert.equal(
+    out.join(''),
+    'FAIL git: git not found on PATH Fix: Install git.\n',
+  );
+});
+
+void test('doctor with extra arguments prints usage', async () => {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const code = await main(['doctor', 'extra'], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+  });
+  assert.equal(code, 2);
+  assert.equal(out.join(''), `${USAGE}\n`);
+});
+
+function runCliDoctor(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+): Promise<{code: number | null; stdout: string}> {
+  const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+  return new Promise(resolve => {
+    execFile(
+      process.execPath,
+      [cli, 'doctor'],
+      {cwd, env, timeout: 50_000},
+      (error, stdout) =>
+        resolve({code: error ? (error.code as number | null) : 0, stdout}),
+    );
+  });
+}
+
+function homeLine(stdout: string): string {
+  const line = stdout.split('\n').find(l => / factory-home: /.test(l));
+  assert.ok(line, stdout);
+  return line;
+}
+
+void test('the CLI defaults FACTORY_HOME to the package root, not the current directory', async () => {
+  const cwd = await makeHome();
+  const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
+  const env = {...process.env};
+  delete env.FACTORY_HOME;
+  const {stdout} = await runCliDoctor(cwd, env);
+  const line = homeLine(stdout);
+  assert.ok(
+    line.includes(`${path.resolve(packageRoot)} (default: package root)`),
+    line,
+  );
+  assert.ok(!line.includes(cwd), line);
+});
+
+void test('the CLI uses FACTORY_HOME as given when it is set', async () => {
+  const cwd = await makeHome();
+  const home = await makeHome();
+  const {stdout} = await runCliDoctor(cwd, {
+    ...process.env,
+    FACTORY_HOME: home,
+  });
+  assert.match(homeLine(stdout), /^PASS factory-home: /);
+  assert.ok(homeLine(stdout).includes(`${home} (from FACTORY_HOME)`), stdout);
+});
+
+async function parseServe(
+  args: string[],
+  fail?: Error,
+): Promise<{code: number; out: string; calls: unknown[]}> {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const calls: unknown[] = [];
+  const code = await main(['serve-mcp', ...args], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    serveMcp: async () => {
+      calls.push('stdio');
+    },
+    serveMcpHttp: async (factoryHome, options) => {
+      assert.equal(factoryHome, home);
+      calls.push(options);
+      if (fail) throw fail;
+    },
+  });
+  return {code, out: out.join(''), calls};
+}
+
+void test('serve-mcp --http defaults to loopback on port 7341', async () => {
+  const result = await parseServe(['--http']);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.calls, [
+    {host: '127.0.0.1', port: 7341, allowRemote: false},
+  ]);
+});
+
+void test('serve-mcp --http takes host, port, token file and allow-remote', async () => {
+  const result = await parseServe([
+    '--token-file',
+    '/tmp/token',
+    '--http',
+    '--host',
+    '0.0.0.0',
+    '--port',
+    '8080',
+    '--allow-remote',
+  ]);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.calls, [
+    {host: '0.0.0.0', port: 8080, tokenFile: '/tmp/token', allowRemote: true},
+  ]);
+});
+
+void test('serve-mcp rejects bad HTTP arguments with usage', async () => {
+  for (const args of [
+    ['--host', '127.0.0.1'],
+    ['--token-file', '/tmp/token'],
+    ['--allow-remote'],
+    ['--http', '--http'],
+    ['--http', '--port'],
+    ['--http', '--port', '0'],
+    ['--http', '--port', '65536'],
+    ['--http', '--port', 'abc'],
+    ['--http', '--host', '--allow-remote'],
+    ['--http', '--host', 'a', '--host', 'b'],
+    ['--http', '--token-file', ''],
+    ['--http', '--verbose'],
+  ]) {
+    const result = await parseServe(args);
+    assert.equal(result.code, 2, args.join(' '));
+    assert.equal(result.out, `${USAGE}\n`);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
+void test('serve-mcp --http prints a start error and exits 1', async () => {
+  const result = await parseServe(['--http'], new Error('needs a token'));
+  assert.equal(result.code, 1);
+  assert.equal(result.out, 'Error: needs a token\n');
 });
 
 void test('resume archives the previous response', async () => {

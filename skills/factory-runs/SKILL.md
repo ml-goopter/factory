@@ -5,18 +5,18 @@ description: List factory runs, show one run's status and result, or cancel or r
 
 # factory-runs
 
-The factory tools are `mcp__factory__list_runs`, `mcp__factory__pipeline_status`, `mcp__factory__pipeline_result`, `mcp__factory__cancel_pipeline` and `mcp__factory__resume_pipeline`. If they are not available, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
+The factory tools are `list_runs`, `pipeline_status`, `pipeline_result`, `cancel_pipeline` and `resume_pipeline`. This skill uses their bare names; your client may add a prefix such as `mcp__factory__` (for example `mcp__factory__list_runs`), so call each tool by the name your client offers for it. If they are not available under these bare names, with or without any prefix, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
 
 Show every tool error as it comes, in its own words. Do not retry on your own.
 
 ## No argument: list
 
-Call `mcp__factory__list_runs` with `{}` (20 runs, newest first). Show a short table: run ID, task (`taskId` and `title`), status, step, outcome. Leave a cell empty when the field is missing.
+Call `list_runs` with `{}` (20 runs, newest first). Show a short table: run ID, task (`taskId` and `title`), status, step, outcome. Leave a cell empty when the field is missing.
 
 ## `<runId>`: show one run
 
-1. Call `mcp__factory__pipeline_status` with `{"runId": "<runId>"}`.
-2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId": "<runId>"}`.
+1. Call `pipeline_status` with `{"runId": "<runId>"}`.
+2. If the status is `finished`, call `pipeline_result` with `{"runId": "<runId>"}`.
 
 Report:
 
@@ -39,19 +39,19 @@ When the status is `stopped` or `cancelled`, say so with the error if there is o
 
 ## `cancel <runId>`
 
-Show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__cancel_pipeline` with `{"runId": "<runId>"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
+Show the run's status (`pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `cancel_pipeline` with `{"runId": "<runId>"}`. Say that the run stops now, keeps its last saved step, shows as `cancelled`, and can be resumed with `/factory-runs resume <runId>`.
 
 ## `resume <runId> [answer]`
 
-Without an answer: show the run's status (`mcp__factory__pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>"}`.
+Without an answer: show the run's status (`pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `resume_pipeline` with `{"runId": "<runId>"}`.
 
-With an answer: do not make the plain call above. Show the run's status; the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
+With an answer: do not make the plain call above. Show the run's status; the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
 
 Either way it returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 
 Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_background: true`. Never build the command yourself and never change it. Hand the prompt back to the user and do not poll.
 
-When the background task ends, report the run as under "show one run" above. Always call `mcp__factory__pipeline_status` first, also when the wait command exited non-zero: the run may still be going. If it is still `running`, say so, and run the same `waitCommand` in the background again.
+When the background task ends, report the run as under "show one run" above. Always call `pipeline_status` first, also when the wait command exited non-zero: the run may still be going. If it is still `running`, say so, and run the same `waitCommand` in the background again.
 
 ## Cleanup
 

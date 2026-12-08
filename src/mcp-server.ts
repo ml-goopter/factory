@@ -22,6 +22,9 @@ import {
   PipelineRequestSchema,
   RepoProfileSchema,
 } from './contracts.js';
+import {resolveFactoryHome} from './factory-home.js';
+import {checkHealth} from './health.js';
+import type {HealthReport} from './health.js';
 import {
   profilePath,
   readRepoProfile,
@@ -38,6 +41,7 @@ import {
   saveRequest,
   writeJsonAtomic,
 } from './run-store.js';
+import {registerSkillPrompts} from './skill-prompts.js';
 
 export type Spawner = (args: string[], logFile: string) => number;
 
@@ -48,6 +52,19 @@ export interface McpDeps {
   sigkillAfterMs?: number;
   now?: () => Date;
   cliPath?: string;
+  checkHealth?: () => Promise<HealthReport>;
+  serialize?: Serializer;
+}
+
+export type Serializer = <T>(work: () => Promise<T>) => Promise<T>;
+
+export function createSerializer(): Serializer {
+  let gate: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const result = gate.then(work);
+    gate = result.catch(() => undefined);
+    return result;
+  };
 }
 
 const DEFAULT_MAX_RUNS = 20;
@@ -126,12 +143,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
           waitCommand: waitCommand(deps.factoryHome, deps.cliPath, value.runId),
         };
 
-  let gate: Promise<unknown> = Promise.resolve();
-  const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = gate.then(work);
-    gate = result.catch(() => undefined);
-    return result;
-  };
+  const oneAtATime = deps.serialize ?? createSerializer();
 
   const requireCapacity = async (): Promise<void> => {
     const running = await countLiveRuns(runsDir);
@@ -316,6 +328,23 @@ export function createFactoryServer(deps: McpDeps): McpServer {
     },
   );
 
+  server.registerTool(
+    'factory_health',
+    {
+      description:
+        'Check the factory setup: Node version, an up-to-date build, a writable FACTORY_HOME, a Claude login for the Agent SDK, git with a global user.name and user.email, and claude on PATH (a warning only). Returns {ok, checks: [{name, ok, level, detail, fix?}]}; ok is false when any error-level check fails.',
+      inputSchema: {},
+    },
+    async () =>
+      jsonResult(
+        await (
+          deps.checkHealth ?? (() => checkHealth(process.env, deps.factoryHome))
+        )(),
+      ),
+  );
+
+  registerSkillPrompts(server);
+
   return server;
 }
 
@@ -327,15 +356,31 @@ function maxRunsFromEnv(): number {
     : DEFAULT_MAX_RUNS;
 }
 
-export async function serveMcp(factoryHome: string): Promise<void> {
+/** The environment for run processes: never the HTTP bearer token. */
+export function runEnv(
+  env: NodeJS.ProcessEnv,
+  factoryHome: string,
+): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {...env, FACTORY_HOME: factoryHome};
+  delete result.FACTORY_MCP_TOKEN;
+  return result;
+}
+
+export function defaultMcpDeps(factoryHome: string): McpDeps {
   const home = path.resolve(factoryHome);
   const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
-  const server = createFactoryServer({
+  return {
     factoryHome: home,
     maxRuns: maxRunsFromEnv(),
-    spawn: defaultSpawner(cliPath, {...process.env, FACTORY_HOME: home}),
+    spawn: defaultSpawner(cliPath, runEnv(process.env, home)),
     cliPath,
-  });
+  };
+}
+
+export async function serveMcp(
+  factoryHome: string = resolveFactoryHome(process.env).path,
+): Promise<void> {
+  const server = createFactoryServer(defaultMcpDeps(factoryHome));
   const closed = new Promise<void>(resolve => {
     process.stdin.once('end', resolve);
     process.stdin.once('close', resolve);

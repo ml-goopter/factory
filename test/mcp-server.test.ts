@@ -28,6 +28,7 @@ import {
   defaultSpawner,
   waitCommand,
 } from '../src/mcp-server.js';
+import type {HealthReport} from '../src/health.js';
 import type {McpDeps} from '../src/mcp-server.js';
 import {lockPath, processStartTime} from '../src/run-lock.js';
 import {addLinkedWorktree, makeTempRepo} from './helpers/temp-repo.js';
@@ -204,11 +205,12 @@ async function waitGone(pid: number, ms: number): Promise<boolean> {
   return !isAlive(pid);
 }
 
-void test('tools/list returns the eight tool names', async () => {
+void test('tools/list returns the nine tool names', async () => {
   const {client} = await connect(await makeHome());
   const {tools} = await client.listTools();
   assert.deepEqual(tools.map(tool => tool.name).sort(), [
     'cancel_pipeline',
+    'factory_health',
     'get_repo_profile',
     'list_runs',
     'pipeline_result',
@@ -217,6 +219,39 @@ void test('tools/list returns the eight tool names', async () => {
     'save_repo_profile',
     'start_pipeline',
   ]);
+});
+
+void test('factory_health returns the shared checks as JSON', async () => {
+  const report: HealthReport = {
+    ok: false,
+    checks: [
+      {name: 'node', ok: true, level: 'error', detail: 'Node v22.3.0'},
+      {
+        name: 'git',
+        ok: false,
+        level: 'error',
+        detail: 'git not found on PATH',
+        fix: 'Install git.',
+      },
+    ],
+  };
+  const {client} = await connect(await makeHome(), {
+    checkHealth: async () => report,
+  });
+  const {tools} = await client.listTools();
+  const health = tools.find(tool => tool.name === 'factory_health');
+  assert.deepEqual(Object.keys(health?.inputSchema.properties ?? {}), []);
+  assert.deepEqual(json(await call(client, 'factory_health', {})), report);
+});
+
+void test('factory_health runs the real checks by default', async () => {
+  const {client} = await connect(await makeHome());
+  const result = json(await call(client, 'factory_health', {})) as HealthReport;
+  assert.equal(typeof result.ok, 'boolean');
+  assert.deepEqual(
+    result.checks.map(check => check.name),
+    ['node', 'build', 'factory-home', 'claude-login', 'git', 'claude-cli'],
+  );
 });
 
 void test('start_pipeline publishes the request schema', async () => {

@@ -7,7 +7,7 @@ description: Hand a code change in the current repo to factory, which implements
 
 Turn the user's request into a factory task, show it, start the run only on the user's yes, watch it in the background, and report when it ends.
 
-The factory tools are `mcp__factory__get_repo_profile`, `mcp__factory__save_repo_profile`, `mcp__factory__start_pipeline`, `mcp__factory__pipeline_status`, `mcp__factory__pipeline_result` and `mcp__factory__resume_pipeline`. If they are not available, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
+The factory tools are `get_repo_profile`, `save_repo_profile`, `start_pipeline`, `pipeline_status`, `pipeline_result` and `resume_pipeline`. This skill uses their bare names; your client may add a prefix such as `mcp__factory__` (for example `mcp__factory__start_pipeline`), so call each tool by the name your client offers for it. If they are not available under these bare names, with or without any prefix, tell the user the factory MCP server is not registered (see factory's README, "Claude Code skills") and stop.
 
 Never start a run the user has not seen and approved, profile included.
 
@@ -67,7 +67,7 @@ The request has this shape:
 
 ## 4. Profile
 
-Call `mcp__factory__get_repo_profile` with `{"repoPath": "<repo root>"}`. It returns `{"path": "<path>", "exists": true|false}` plus `"profile"` or `"error"`.
+Call `get_repo_profile` with `{"repoPath": "<repo root>"}`. It returns `{"path": "<path>", "exists": true|false}` plus `"profile"` or `"error"`.
 
 If it fails with `repo.path is a factory worktree; use the main checkout (<main>)`, the session is inside a factory run's worktree. Tell the user, and that a new run must start from the main checkout named in the error (for example a session opened there); stop.
 
@@ -107,8 +107,8 @@ If the user asks for any change, make it and show the whole block again. Start n
 
 On yes:
 
-1. If the profile is new or changed, call `mcp__factory__save_repo_profile` with `{"repoPath": "<repo root>", "profile": <profile>}`. Tell the user `.factory.json` was written and is not committed; committing it is up to them.
-2. Call `mcp__factory__start_pipeline` with `{"request": <request>}`. It returns `{"runId": "<runId>", "branch": "<branch>", "worktreePath": "<worktreePath>", "waitCommand": "<waitCommand>"}`.
+1. If the profile is new or changed, call `save_repo_profile` with `{"repoPath": "<repo root>", "profile": <profile>}`. Tell the user `.factory.json` was written and is not committed; committing it is up to them.
+2. Call `start_pipeline` with `{"request": <request>}`. It returns `{"runId": "<runId>", "branch": "<branch>", "worktreePath": "<worktreePath>", "waitCommand": "<waitCommand>"}`.
 3. Show the run ID, branch and worktree path.
 
 ## 7. Watch
@@ -119,8 +119,8 @@ Run the returned `waitCommand` exactly as given, with the Bash tool and `run_in_
 
 When the background task ends:
 
-1. Call `mcp__factory__pipeline_status` with `{"runId": "<runId>"}`. Always do this, also when the wait command exited non-zero: the run may still be going. If the status is still `running`, say so, and run the same `waitCommand` in the background again.
-2. If the status is `finished`, call `mcp__factory__pipeline_result` with `{"runId": "<runId>"}`.
+1. Call `pipeline_status` with `{"runId": "<runId>"}`. Always do this, also when the wait command exited non-zero: the run may still be going. If the status is still `running`, say so, and run the same `waitCommand` in the background again.
+2. If the status is `finished`, call `pipeline_result` with `{"runId": "<runId>"}`.
 
 Report:
 
@@ -155,7 +155,7 @@ A `blocked` run can be continued with an answer. It keeps its worktree, branch, 
 2. Otherwise read the `blockers`. For each, decide whether the user's request (step 1) or the repo settles it.
 3. You may answer on your own at most once per run. If the result's `answers` already holds one with `by` `session`, the run has blocked again after your own answer: do not answer again. Show the user the new blockers and your earlier answer, and ask for the answer.
 4. Otherwise, if every question is settled, write the answer yourself: one plain text that answers each blocker, citing where the answer comes from. If not, show the blockers to the user, ask for the answer, and use the user's words as the answer.
-5. Call `mcp__factory__resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "session"}` when you wrote the answer, or `"answeredBy": "user"` when the user gave it. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
+5. Call `resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "session"}` when you wrote the answer, or `"answeredBy": "user"` when the user gave it. It returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 6. Run the returned `waitCommand` in the background as in step 7, and report as in step 8 when it ends, with each answer and its `by` from `answers` in the result.
 
 A blocked run that has spent its budget cannot be answered; it needs a new run. When the user declines to answer, show the cleanup commands from step 8.
