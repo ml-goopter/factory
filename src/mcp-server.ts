@@ -52,6 +52,18 @@ export interface McpDeps {
   now?: () => Date;
   cliPath?: string;
   checkHealth?: () => Promise<HealthReport>;
+  serialize?: Serializer;
+}
+
+export type Serializer = <T>(work: () => Promise<T>) => Promise<T>;
+
+export function createSerializer(): Serializer {
+  let gate: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const result = gate.then(work);
+    gate = result.catch(() => undefined);
+    return result;
+  };
 }
 
 const DEFAULT_MAX_RUNS = 20;
@@ -130,12 +142,7 @@ export function createFactoryServer(deps: McpDeps): McpServer {
           waitCommand: waitCommand(deps.factoryHome, deps.cliPath, value.runId),
         };
 
-  let gate: Promise<unknown> = Promise.resolve();
-  const oneAtATime = <T>(work: () => Promise<T>): Promise<T> => {
-    const result = gate.then(work);
-    gate = result.catch(() => undefined);
-    return result;
-  };
+  const oneAtATime = deps.serialize ?? createSerializer();
 
   const requireCapacity = async (): Promise<void> => {
     const running = await countLiveRuns(runsDir);
@@ -346,17 +353,31 @@ function maxRunsFromEnv(): number {
     : DEFAULT_MAX_RUNS;
 }
 
+/** The environment for run processes: never the HTTP bearer token. */
+export function runEnv(
+  env: NodeJS.ProcessEnv,
+  factoryHome: string,
+): NodeJS.ProcessEnv {
+  const result: NodeJS.ProcessEnv = {...env, FACTORY_HOME: factoryHome};
+  delete result.FACTORY_MCP_TOKEN;
+  return result;
+}
+
+export function defaultMcpDeps(factoryHome: string): McpDeps {
+  const home = path.resolve(factoryHome);
+  const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
+  return {
+    factoryHome: home,
+    maxRuns: maxRunsFromEnv(),
+    spawn: defaultSpawner(cliPath, runEnv(process.env, home)),
+    cliPath,
+  };
+}
+
 export async function serveMcp(
   factoryHome: string = resolveFactoryHome(process.env).path,
 ): Promise<void> {
-  const home = path.resolve(factoryHome);
-  const cliPath = fileURLToPath(new URL('./cli.js', import.meta.url));
-  const server = createFactoryServer({
-    factoryHome: home,
-    maxRuns: maxRunsFromEnv(),
-    spawn: defaultSpawner(cliPath, {...process.env, FACTORY_HOME: home}),
-    cliPath,
-  });
+  const server = createFactoryServer(defaultMcpDeps(factoryHome));
   const closed = new Promise<void>(resolve => {
     process.stdin.once('end', resolve);
     process.stdin.once('close', resolve);

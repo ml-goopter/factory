@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {query} from '@anthropic-ai/claude-agent-sdk';
 
 import type {QueryFn} from './agent.js';
+import type {HttpServeIo, HttpServeOptions} from './mcp-http.js';
 import {answerBlockedRun} from './answer.js';
 import {validateCallerFiles} from './caller-files.js';
 import {DEFAULT_SIGKILL_AFTER_MS, escalateCancel} from './cancel-escalation.js';
@@ -32,7 +33,7 @@ import {
 import {killAllShellChildren} from './shell.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp | factory doctor | factory install --claude-code [--scope user|project] [--dry-run] | factory install --mcp-json | factory install --paperclip';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp [--http [--host <host>] [--port <port>] [--token-file <path>] [--allow-remote]] | factory doctor | factory install --claude-code [--scope user|project] [--dry-run] | factory install --mcp-json | factory install --paperclip';
 const DEFAULT_WAIT_INTERVAL_MS = 5000;
 
 export interface CliDeps {
@@ -40,6 +41,11 @@ export interface CliDeps {
   factoryHome: string;
   stdout: (s: string) => void;
   serveMcp?: (factoryHome: string) => Promise<void>;
+  serveMcpHttp?: (
+    factoryHome: string,
+    options: HttpServeOptions,
+    io: HttpServeIo,
+  ) => Promise<void>;
   sleep?: (ms: number) => Promise<void>;
   checkHealth?: () => Promise<HealthReport>;
   /** Where messages that are not the command's result go; stdout if unset. */
@@ -54,7 +60,11 @@ type Command =
   | {kind: 'wait'; runId: string; intervalMs: number}
   | {kind: 'serve-mcp'}
   | {kind: 'doctor'}
-  | {kind: 'install'; target: InstallTarget};
+  | {kind: 'install'; target: InstallTarget}
+  | {kind: 'serve-mcp-http'; options: HttpServeOptions};
+
+const DEFAULT_HTTP_HOST = '127.0.0.1';
+const DEFAULT_HTTP_PORT = 7341;
 
 function parseArgs(argv: string[]): Command | undefined {
   const [command, ...args] = argv;
@@ -71,7 +81,9 @@ function parseArgs(argv: string[]): Command | undefined {
   if (command === 'wait') {
     return parseWait(args);
   }
-  if (command === 'serve-mcp' && args.length === 0) return {kind: 'serve-mcp'};
+  if (command === 'serve-mcp') {
+    return parseServeMcp(args);
+  }
   if (command === 'doctor' && args.length === 0) return {kind: 'doctor'};
   if (command === 'install') {
     const target = parseInstall(args);
@@ -100,6 +112,43 @@ function parseInstall(args: string[]): InstallTarget | undefined {
     }
   }
   return {kind: 'claude-code', scope: scope ?? 'user', dryRun};
+}
+
+function parseServeMcp(args: string[]): Command | undefined {
+  if (args.length === 0) return {kind: 'serve-mcp'};
+  const options: HttpServeOptions = {
+    host: DEFAULT_HTTP_HOST,
+    port: DEFAULT_HTTP_PORT,
+    allowRemote: false,
+  };
+  const seen = new Set<string>();
+  for (let i = 0; i < args.length; i++) {
+    const flag = args[i];
+    if (seen.has(flag)) return undefined;
+    seen.add(flag);
+    if (flag === '--http') continue;
+    if (flag === '--allow-remote') {
+      options.allowRemote = true;
+      continue;
+    }
+    const value = args[i + 1];
+    if (value === undefined || value === '' || value.startsWith('--')) {
+      return undefined;
+    }
+    i++;
+    if (flag === '--host') {
+      options.host = value;
+    } else if (flag === '--token-file') {
+      options.tokenFile = value;
+    } else if (flag === '--port' && /^\d+$/.test(value)) {
+      const port = Number(value);
+      if (port < 1 || port > 65535) return undefined;
+      options.port = port;
+    } else {
+      return undefined;
+    }
+  }
+  return seen.has('--http') ? {kind: 'serve-mcp-http', options} : undefined;
 }
 
 function parseResume(args: string[]): Command | undefined {
@@ -301,6 +350,18 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   }
   if (command.kind === 'install') {
     return runInstall(command.target, deps);
+  }
+  if (command.kind === 'serve-mcp-http') {
+    const serve =
+      deps.serveMcpHttp ?? (await import('./mcp-http.js')).serveMcpHttp;
+    try {
+      await serve(deps.factoryHome, command.options, {log: deps.stdout});
+      return 0;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      deps.stdout(`Error: ${message}\n`);
+      return 1;
+    }
   }
   const pipelineDeps: PipelineDeps = {
     queryFn: deps.queryFn,

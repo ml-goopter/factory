@@ -127,6 +127,7 @@ Cleanup commands are shown, never run.
 | `factory resume <runId> [--answer <text> [--answered-by user\|session]]` | Continues a run where it stopped (see [Resume](#resume)) and prints the response. With `--answer`, reopens a `blocked` run with that answer first; `--answered-by` records who wrote it. |
 | `factory wait <runId> [--interval <ms>]` | Blocks until the run is not `running`, prints its status (as `pipeline_status`) and exits 0. Checks every 5000 ms by default; no timeout. Also sends the [cancel](#cancel) SIGKILL follow-up. |
 | `factory serve-mcp` | Runs the MCP server on stdio. |
+| `factory serve-mcp --http [--host <host>] [--port <port>] [--token-file <path>] [--allow-remote]` | Runs the same MCP server over Streamable HTTP at `/mcp`; see [HTTP mode](#http-mode). Default `127.0.0.1:7341`. Exits 1 with `Error: <message>` when it cannot start. |
 | `factory doctor` | Checks the setup and prints one line per check: `PASS`, `FAIL` or `WARN`, the check name, what it found and, for a failure, `Fix:` and what to do. Exits 0 when no check fails, 1 otherwise. |
 | `factory install --claude-code [--scope user\|project] [--dry-run]` | Registers the MCP server with `claude mcp add` (default scope `user`) and links the skills into `~/.claude/skills`, or `.claude/skills` of the current directory for `project`. Never overwrites a different file or link. `--dry-run` only prints what it would do. See [Quick start](#quick-start). |
 | `factory install --mcp-json` | Prints `{"mcpServers": {"factory": {...}}}` with absolute paths and `FACTORY_HOME`. |
@@ -226,6 +227,55 @@ process checks. Errors are MCP tool errors with a plain message.
   `FACTORY_HOME='<home>' '<node>' '<factory>/build/src/cli.js' wait <runId>`.
   Run it as given, for example as a background shell task. When it exits
   non-zero, ask `pipeline_status`: the run may still be going.
+
+### HTTP mode
+
+For MCP clients that take a server URL instead of a command, such as
+Paperclip's "MCP server URL" connector, `serve-mcp --http` serves the same
+tools over the MCP Streamable HTTP transport at `/mcp`. It is stateless (no
+`Mcp-Session-Id`), answers `POST` only, and replies with plain JSON. Runs
+start and behave as with stdio, `waitCommand` included.
+
+```sh
+umask 077
+openssl rand -hex 32 > ~/.factory-mcp-token
+FACTORY_HOME=<factory> node <factory>/build/src/cli.js serve-mcp --http --token-file ~/.factory-mcp-token
+```
+
+It prints `factory MCP server listening on http://127.0.0.1:7341/mcp` and
+runs until stopped. The server starts agents that edit code and run
+commands on this machine, so:
+
+- **A token is required.** It comes from `--token-file`, else the
+  `FACTORY_MCP_TOKEN` environment variable; without one the server does not
+  start. Surrounding whitespace is trimmed; an empty token, or one with
+  whitespace inside, is refused.
+- **The token file must be private.** A file readable or writable by group
+  or others (any of mode `077` set) is refused; use `chmod 600`.
+- **Every request needs `Authorization: Bearer <token>`**, compared in
+  constant time. Anything else, on any path, gets `401` with
+  `WWW-Authenticate: Bearer`. With the token, other paths get `404` and
+  methods other than `POST` get `405`.
+- **Loopback only by default.** `--host` defaults to `127.0.0.1`. Another
+  host (anything but `127.0.0.0/8`, `::1` or `localhost`, such as
+  `0.0.0.0`) is refused unless `--allow-remote` is given, and then a
+  warning is printed. The server speaks plain HTTP, so the token crosses
+  the network unencrypted: put a TLS proxy or a private network in front
+  of a remote listener.
+
+To register it in Paperclip as an "MCP server URL" connector:
+
+1. Start the server as above on the machine whose repos factory should
+   work in. Paperclip must reach that address; for Paperclip on the same
+   machine keep the loopback default.
+2. Add a connector of type "MCP server URL" with URL
+   `http://127.0.0.1:7341/mcp` (your host and port if you changed them).
+3. Choose "Key or token" as sign-in and paste the contents of the token
+   file. Paperclip sends it as `Authorization: Bearer <token>`.
+
+The connector then offers the tools in [MCP tools](#mcp-tools). A `401`
+means the token does not match the file the server read; restart the
+server after changing the file.
 
 ## Configuring a repo
 
@@ -692,6 +742,7 @@ filesystems lack. `runs/` and `work/` are git-ignored.
 | --- | --- | --- |
 | `FACTORY_HOME` | CLI, MCP server | Optional factory root, used as given. Default: the package root. |
 | `FACTORY_MAX_RUNS` | MCP server | Run cap. Default 20, also for a value that is not a positive integer. |
+| `FACTORY_MCP_TOKEN` | `serve-mcp --http` | Bearer token when `--token-file` is not given. |
 
 ### Run lock
 
@@ -911,6 +962,11 @@ the schema problems as the message.
 | `answer is larger than 16 KB (<n> bytes)` | The answer is over 16384 bytes of UTF-8. |
 | `Too many runs (<n> running, cap <cap>)` | The run cap is reached. |
 | `Cannot read start time of process <pid>` | The lock could not read its own start time with `ps`. |
+| `serve-mcp --http needs a token: pass --token-file <path> or set FACTORY_MCP_TOKEN` | HTTP mode without a token. |
+| `Token file <path> is open to group or others; run chmod 600 <path>` | The token file's mode has group or other bits. |
+| `Token file <path> is not a file` | `--token-file` names a folder or other non-file. |
+| `Token file <path> is empty` / `... must not contain whitespace` | The token file holds no usable token; `FACTORY_MCP_TOKEN ...` for the variable. |
+| `Host <host> is not a loopback address; add --allow-remote to listen on it` | A non-loopback `--host` without `--allow-remote`. |
 
 ## Troubleshooting
 

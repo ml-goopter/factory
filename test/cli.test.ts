@@ -33,7 +33,7 @@ import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
 
 const USAGE =
-  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp | factory doctor | factory install --claude-code [--scope user|project] [--dry-run] | factory install --mcp-json | factory install --paperclip';
+  'Usage: factory run <requestFile> [--run-id <runId>] | factory resume <runId> [--answer <text> [--answered-by user|session]] | factory wait <runId> [--interval <ms>] | factory serve-mcp [--http [--host <host>] [--port <port>] [--token-file <path>] [--allow-remote]] | factory doctor | factory install --claude-code [--scope user|project] [--dry-run] | factory install --mcp-json | factory install --paperclip';
 const cleanup: string[] = [];
 
 after(async () => {
@@ -489,6 +489,82 @@ void test('the CLI uses FACTORY_HOME as given when it is set', async () => {
   });
   assert.match(homeLine(stdout), /^PASS factory-home: /);
   assert.ok(homeLine(stdout).includes(`${home} (from FACTORY_HOME)`), stdout);
+});
+
+async function parseServe(
+  args: string[],
+  fail?: Error,
+): Promise<{code: number; out: string; calls: unknown[]}> {
+  const home = await makeHome();
+  const {out, stdout} = capture();
+  const calls: unknown[] = [];
+  const code = await main(['serve-mcp', ...args], {
+    queryFn: neverCalled,
+    factoryHome: home,
+    stdout,
+    serveMcp: async () => {
+      calls.push('stdio');
+    },
+    serveMcpHttp: async (factoryHome, options) => {
+      assert.equal(factoryHome, home);
+      calls.push(options);
+      if (fail) throw fail;
+    },
+  });
+  return {code, out: out.join(''), calls};
+}
+
+void test('serve-mcp --http defaults to loopback on port 7341', async () => {
+  const result = await parseServe(['--http']);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.calls, [
+    {host: '127.0.0.1', port: 7341, allowRemote: false},
+  ]);
+});
+
+void test('serve-mcp --http takes host, port, token file and allow-remote', async () => {
+  const result = await parseServe([
+    '--token-file',
+    '/tmp/token',
+    '--http',
+    '--host',
+    '0.0.0.0',
+    '--port',
+    '8080',
+    '--allow-remote',
+  ]);
+  assert.equal(result.code, 0);
+  assert.deepEqual(result.calls, [
+    {host: '0.0.0.0', port: 8080, tokenFile: '/tmp/token', allowRemote: true},
+  ]);
+});
+
+void test('serve-mcp rejects bad HTTP arguments with usage', async () => {
+  for (const args of [
+    ['--host', '127.0.0.1'],
+    ['--token-file', '/tmp/token'],
+    ['--allow-remote'],
+    ['--http', '--http'],
+    ['--http', '--port'],
+    ['--http', '--port', '0'],
+    ['--http', '--port', '65536'],
+    ['--http', '--port', 'abc'],
+    ['--http', '--host', '--allow-remote'],
+    ['--http', '--host', 'a', '--host', 'b'],
+    ['--http', '--token-file', ''],
+    ['--http', '--verbose'],
+  ]) {
+    const result = await parseServe(args);
+    assert.equal(result.code, 2, args.join(' '));
+    assert.equal(result.out, `${USAGE}\n`);
+    assert.deepEqual(result.calls, []);
+  }
+});
+
+void test('serve-mcp --http prints a start error and exits 1', async () => {
+  const result = await parseServe(['--http'], new Error('needs a token'));
+  assert.equal(result.code, 1);
+  assert.equal(result.out, 'Error: needs a token\n');
 });
 
 void test('resume archives the previous response', async () => {
