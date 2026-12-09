@@ -3,7 +3,7 @@ import {test} from 'node:test';
 
 import type {ReviewAgentOutput, ReviewRequest} from '../src/contracts.js';
 import {REVIEW_SYSTEM_PROMPT, renderReviewPrompt} from '../src/prompts.js';
-import {reviewPermission, runReview} from '../src/review.js';
+import {REVIEW_MAX_TURNS, reviewPermission, runReview} from '../src/review.js';
 import {fakeQuery} from './helpers/fake-query.js';
 
 const model = {model: 'claude-opus-5-5', effort: 'xhigh' as const};
@@ -154,6 +154,7 @@ void test('runReview passes the documented options and never resumes', async () 
   const {outputFormat, canUseTool, ...options} = queryFn.calls[0].options ?? {};
   assert.ok(outputFormat);
   assert.equal(typeof canUseTool, 'function');
+  assert.equal(REVIEW_MAX_TURNS, 1000);
   assert.deepEqual(options, {
     cwd: '/work/run-1',
     model: 'claude-opus-5-5',
@@ -168,7 +169,7 @@ void test('runReview passes the documented options and never resumes', async () 
     },
     settingSources: [],
     strictMcpConfig: true,
-    maxTurns: 60,
+    maxTurns: 1000,
     systemPrompt: {
       type: 'preset',
       preset: 'claude_code',

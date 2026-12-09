@@ -18,6 +18,8 @@ const GIT_READ_PREFIXES = ['git diff', 'git show', 'git log', 'git status'];
 const GIT_SAFE_CHARS = /^[A-Za-z0-9 ._/:=@^~+,%-]+$/;
 const DENIED = 'Review is read-only';
 
+export const REVIEW_MAX_TURNS = 1000;
+
 function writesOrExecutes(arg: string): boolean {
   return (
     arg === '--output' || arg.startsWith('--output=') || arg === '--ext-diff'
@@ -77,7 +79,7 @@ export async function runReview(
     canUseTool: reviewPermission(req, ctx.staticCommands),
     settingSources: [],
     strictMcpConfig: true,
-    maxTurns: 60,
+    maxTurns: REVIEW_MAX_TURNS,
     systemPrompt: {
       type: 'preset',
       preset: 'claude_code',
