@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 
-import type {ReviewAgentOutput} from '../src/contracts.js';
-import {applyReview, decide, emptyLedger} from '../src/decide.js';
-
-type NewFinding = ReviewAgentOutput['findings'][number];
+import type {NewFinding, ReviewAgentOutput} from '../src/contracts.js';
+import {
+  applyReview,
+  bySeverity,
+  decide,
+  emptyLedger,
+  findingBlockers,
+} from '../src/decide.js';
 
 function finding(
   claim: string,
-  severity: NewFinding['severity'] = 'blocking',
+  severity: NewFinding['severity'] = 'important',
 ): NewFinding {
   return {
     severity,
@@ -20,10 +24,17 @@ function finding(
   };
 }
 
+function review(
+  findings: NewFinding[],
+  priorStatus: ReviewAgentOutput['priorStatus'] = [],
+): ReviewAgentOutput {
+  return {findings, priorStatus, strengths: [], declinedToJudge: []};
+}
+
 const baseDecideInput = {
   implementationStatus: 'complete' as const,
   staticPassed: true,
-  openBlocking: 0,
+  openFindings: [],
   spentUsd: 0,
 };
 
@@ -32,19 +43,16 @@ void test('emptyLedger starts with no findings and id 1', () => {
 });
 
 void test('ids continue across reviews', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a'), finding('b')],
-    priorStatus: [],
-  });
+  const first = applyReview(
+    emptyLedger(),
+    review([finding('a'), finding('b')]),
+  );
   assert.deepEqual(
     first.response.findings.map(f => f.id),
     ['F1', 'F2'],
   );
   assert.equal(first.ledger.nextId, 3);
-  const second = applyReview(first.ledger, {
-    findings: [finding('c')],
-    priorStatus: [],
-  });
+  const second = applyReview(first.ledger, review([finding('c')]));
   assert.deepEqual(
     second.response.findings.map(f => f.id),
     ['F3'],
@@ -56,31 +64,38 @@ void test('ids continue across reviews', () => {
   );
 });
 
-void test('response carries the agent output with ids and priorStatus unchanged', () => {
+void test('response carries the agent output with ids, priorStatus, strengths and declinedToJudge unchanged', () => {
   const priorStatus = [{findingId: 'F9', status: 'resolved' as const}];
   const {response} = applyReview(emptyLedger(), {
     findings: [finding('a')],
     priorStatus,
+    strengths: ['Small, focused diff'],
+    declinedToJudge: ['Windows paths: the task targets macOS only'],
   });
   assert.deepEqual(response, {
     findings: [{id: 'F1', ...finding('a')}],
     priorStatus,
+    strengths: ['Small, focused diff'],
+    declinedToJudge: ['Windows paths: the task targets macOS only'],
   });
 });
 
 void test('withdrawn and resolved prior findings leave open; unresolved and unmentioned stay', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a'), finding('b'), finding('c'), finding('d')],
-    priorStatus: [],
-  });
-  const second = applyReview(first.ledger, {
-    findings: [],
-    priorStatus: [
-      {findingId: 'F1', status: 'withdrawn'},
-      {findingId: 'F2', status: 'resolved'},
-      {findingId: 'F3', status: 'unresolved'},
-    ],
-  });
+  const first = applyReview(
+    emptyLedger(),
+    review([finding('a'), finding('b'), finding('c'), finding('d')]),
+  );
+  const second = applyReview(
+    first.ledger,
+    review(
+      [],
+      [
+        {findingId: 'F1', status: 'withdrawn'},
+        {findingId: 'F2', status: 'resolved'},
+        {findingId: 'F3', status: 'unresolved'},
+      ],
+    ),
+  );
   assert.deepEqual(
     second.ledger.open.map(f => f.id),
     ['F3', 'F4'],
@@ -89,22 +104,19 @@ void test('withdrawn and resolved prior findings leave open; unresolved and unme
 });
 
 void test('a withdrawn F1 leaves open', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a')],
-    priorStatus: [],
-  });
-  const second = applyReview(first.ledger, {
-    findings: [],
-    priorStatus: [{findingId: 'F1', status: 'withdrawn'}],
-  });
+  const first = applyReview(emptyLedger(), review([finding('a')]));
+  const second = applyReview(
+    first.ledger,
+    review([], [{findingId: 'F1', status: 'withdrawn'}]),
+  );
   assert.deepEqual(second.ledger.open, []);
 });
 
-void test('nits never enter open', () => {
-  const {ledger} = applyReview(emptyLedger(), {
-    findings: [finding('a', 'nit'), finding('b'), finding('c', 'nit')],
-    priorStatus: [],
-  });
+void test('minor findings never enter open', () => {
+  const {ledger} = applyReview(
+    emptyLedger(),
+    review([finding('a', 'minor'), finding('b'), finding('c', 'minor')]),
+  );
   assert.deepEqual(
     ledger.open.map(f => f.id),
     ['F2'],
@@ -113,10 +125,10 @@ void test('nits never enter open', () => {
     ledger.nits.map(f => f.id),
     ['F1', 'F3'],
   );
-  const next = applyReview(ledger, {
-    findings: [finding('d', 'nit')],
-    priorStatus: [{findingId: 'F2', status: 'unresolved'}],
-  });
+  const next = applyReview(
+    ledger,
+    review([finding('d', 'minor')], [{findingId: 'F2', status: 'unresolved'}]),
+  );
   assert.deepEqual(
     next.ledger.open.map(f => f.id),
     ['F2'],
@@ -128,19 +140,22 @@ void test('nits never enter open', () => {
 });
 
 void test('a conflicting duplicate priorStatus keeps the finding open', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a'), finding('b')],
-    priorStatus: [],
-  });
-  const second = applyReview(first.ledger, {
-    findings: [],
-    priorStatus: [
-      {findingId: 'F1', status: 'resolved'},
-      {findingId: 'F1', status: 'unresolved'},
-      {findingId: 'F2', status: 'unresolved'},
-      {findingId: 'F2', status: 'withdrawn'},
-    ],
-  });
+  const first = applyReview(
+    emptyLedger(),
+    review([finding('a'), finding('b')]),
+  );
+  const second = applyReview(
+    first.ledger,
+    review(
+      [],
+      [
+        {findingId: 'F1', status: 'resolved'},
+        {findingId: 'F1', status: 'unresolved'},
+        {findingId: 'F2', status: 'unresolved'},
+        {findingId: 'F2', status: 'withdrawn'},
+      ],
+    ),
+  );
   assert.deepEqual(
     second.ledger.open.map(f => f.id),
     ['F1', 'F2'],
@@ -148,14 +163,11 @@ void test('a conflicting duplicate priorStatus keeps the finding open', () => {
 });
 
 void test('a priorStatus for an unknown id is ignored', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a')],
-    priorStatus: [],
-  });
-  const second = applyReview(first.ledger, {
-    findings: [],
-    priorStatus: [{findingId: 'F42', status: 'resolved'}],
-  });
+  const first = applyReview(emptyLedger(), review([finding('a')]));
+  const second = applyReview(
+    first.ledger,
+    review([], [{findingId: 'F42', status: 'resolved'}]),
+  );
   assert.deepEqual(second.ledger, first.ledger);
   assert.deepEqual(second.response.priorStatus, [
     {findingId: 'F42', status: 'resolved'},
@@ -163,15 +175,18 @@ void test('a priorStatus for an unknown id is ignored', () => {
 });
 
 void test('applyReview does not mutate the input ledger', () => {
-  const first = applyReview(emptyLedger(), {
-    findings: [finding('a'), finding('b', 'nit')],
-    priorStatus: [],
-  });
+  const first = applyReview(
+    emptyLedger(),
+    review([finding('a'), finding('b', 'minor')]),
+  );
   const snapshot = structuredClone(first.ledger);
-  const second = applyReview(first.ledger, {
-    findings: [finding('c'), finding('d', 'nit')],
-    priorStatus: [{findingId: 'F1', status: 'resolved'}],
-  });
+  const second = applyReview(
+    first.ledger,
+    review(
+      [finding('c'), finding('d', 'minor')],
+      [{findingId: 'F1', status: 'resolved'}],
+    ),
+  );
   assert.deepEqual(first.ledger, snapshot);
   assert.notEqual(second.ledger, first.ledger);
   assert.notEqual(second.ledger.open, first.ledger.open);
@@ -194,7 +209,7 @@ void test('decide stops budget_exceeded when spend reaches the budget', () => {
   assert.deepEqual(
     decide({
       ...baseDecideInput,
-      openBlocking: 1,
+      openFindings: [finding('a')],
       spentUsd: 5,
       maxBudgetUsd: 5,
     }),
@@ -226,6 +241,61 @@ void test('decide ignores spend when no budget is set', () => {
   });
 });
 
+void test('critical and important findings enter open in review order', () => {
+  const {ledger} = applyReview(
+    emptyLedger(),
+    review([
+      finding('a', 'important'),
+      finding('b', 'minor'),
+      finding('c', 'critical'),
+    ]),
+  );
+  assert.deepEqual(
+    ledger.open.map(f => [f.id, f.severity]),
+    [
+      ['F1', 'important'],
+      ['F3', 'critical'],
+    ],
+  );
+  assert.deepEqual(
+    ledger.nits.map(f => [f.id, f.severity]),
+    [['F2', 'minor']],
+  );
+});
+
+void test('bySeverity orders critical, then important, then minor', () => {
+  const ordered = bySeverity([
+    finding('a', 'minor'),
+    finding('b', 'important'),
+    finding('c', 'critical'),
+    finding('d', 'important'),
+  ]);
+  assert.deepEqual(
+    ordered.map(f => f.claim),
+    ['c', 'b', 'd', 'a'],
+  );
+});
+
+void test('findingBlockers lists critical then important findings and skips minor ones', () => {
+  const {ledger} = applyReview(
+    emptyLedger(),
+    review([
+      finding('Missing test', 'important'),
+      {...finding('Token leaks', 'critical'), line: undefined},
+    ]),
+  );
+  assert.deepEqual(
+    findingBlockers([
+      ...ledger.open,
+      {...ledger.open[0], id: 'F9', severity: 'minor'},
+    ]),
+    [
+      'F2 (critical) src/a.ts: Token leaks',
+      'F1 (important) src/a.ts:3: Missing test',
+    ],
+  );
+});
+
 void test('decide approves when static passed and nothing blocking is open', () => {
   assert.deepEqual(decide({...baseDecideInput, spentUsd: 4, maxBudgetUsd: 5}), {
     kind: 'approve',
@@ -238,10 +308,24 @@ void test('decide runs another round when static checks fail', () => {
   });
 });
 
-void test('decide runs another round when blocking findings are open', () => {
-  assert.deepEqual(decide({...baseDecideInput, openBlocking: 2}), {
-    kind: 'next_round',
-  });
+void test('decide approves when only minor findings are open', () => {
+  assert.deepEqual(
+    decide({...baseDecideInput, openFindings: [finding('a', 'minor')]}),
+    {kind: 'approve'},
+  );
+});
+
+void test('decide runs another round when a critical or important finding is open', () => {
+  for (const severity of ['critical', 'important'] as const) {
+    assert.deepEqual(
+      decide({
+        ...baseDecideInput,
+        openFindings: [finding('a', 'minor'), finding('b', severity)],
+      }),
+      {kind: 'next_round'},
+      severity,
+    );
+  }
   assert.deepEqual(
     decide({
       ...baseDecideInput,

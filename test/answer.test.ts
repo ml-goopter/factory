@@ -55,7 +55,7 @@ function sampleRequest(
 
 const finding = {
   id: 'F1',
-  severity: 'blocking' as const,
+  severity: 'important' as const,
   category: 'correctness' as const,
   file: 'src/a.ts',
   claim: 'claim',

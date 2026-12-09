@@ -122,12 +122,18 @@ function reviewed(
 ): Partial<SDKResultMessage> {
   return {
     session_id: session,
-    structured_output: {findings: [], priorStatus: [], ...output},
+    structured_output: {
+      findings: [],
+      priorStatus: [],
+      strengths: [],
+      declinedToJudge: [],
+      ...output,
+    },
   } as Partial<SDKResultMessage>;
 }
 
 const blocking: Omit<Finding, 'id'> = {
-  severity: 'blocking',
+  severity: 'important',
   category: 'correctness',
   file: 'hello.txt',
   claim: 'Greeting is wrong',
@@ -136,7 +142,7 @@ const blocking: Omit<Finding, 'id'> = {
 
 function nit(claim: string): Omit<Finding, 'id'> {
   return {
-    severity: 'nit',
+    severity: 'minor',
     category: 'style',
     file: 'hello.txt',
     claim,
@@ -527,8 +533,122 @@ void test('ends with the open finding when the budget runs out', async () => {
     response.openFindings.map(f => f.id),
     ['F1'],
   );
+  assert.deepEqual(response.blockers, [
+    'F1 (important) hello.txt: Greeting is wrong',
+  ]);
   const log = await git(response.worktreePath, ['log', '--format=%s']);
   assert.deepEqual(log.trim().split('\n'), ['Initial commit']);
+});
+
+void test('a blocked run lists the agent blockers, then the open findings', async () => {
+  const {repo, home} = await setup();
+  let implementations = 0;
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({findings: [blocking]});
+    implementations += 1;
+    if (implementations === 2) {
+      return implemented({status: 'blocked', blockers: ['which greeting?']});
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'blocked');
+  assert.deepEqual(response.blockers, [
+    'which greeting?',
+    'F1 (important) hello.txt: Greeting is wrong',
+  ]);
+});
+
+void test('a critical finding blocks approval and minor findings do not', async () => {
+  const {repo, home} = await setup();
+  let reviews = 0;
+  const critical = {...blocking, severity: 'critical' as const, line: 1};
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      reviews += 1;
+      return reviews === 1
+        ? reviewed({findings: [nit('style'), critical]})
+        : reviewed({
+            findings: [nit('later style')],
+            priorStatus: [{findingId: 'F2', status: 'resolved'}],
+          });
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 2);
+  assert.deepEqual(
+    response.rounds[1].implementation.request.findingsToAddress.map(f => [
+      f.id,
+      f.severity,
+    ]),
+    [['F2', 'critical']],
+  );
+  assert.deepEqual(
+    response.nits.map(f => [f.id, f.severity]),
+    [
+      ['F1', 'minor'],
+      ['F3', 'minor'],
+    ],
+  );
+  assert.deepEqual(response.openFindings, []);
+  assert.equal('blockers' in response, false);
+});
+
+void test('approves in round 1 when the review has only minor findings', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) return reviewed({findings: [nit('style')]});
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.equal(response.rounds.length, 1);
+  assert.deepEqual(
+    response.nits.map(f => f.claim),
+    ['style'],
+  );
+});
+
+void test('the round review keeps strengths and declinedToJudge', async () => {
+  const {repo, home} = await setup();
+  const fake = fakeQuery(async call => {
+    if (isReview(call)) {
+      return reviewed({
+        strengths: ['Writes the file the task asks for'],
+        declinedToJudge: ['File encoding: the task names no encoding'],
+      });
+    }
+    await writeGreeting(call);
+    return implemented();
+  });
+  const response = await runPipeline(request(repo), {
+    queryFn: fake,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  const review = response.rounds[0].review?.response;
+  assert.deepEqual(review?.strengths, ['Writes the file the task asks for']);
+  assert.deepEqual(review?.declinedToJudge, [
+    'File encoding: the task names no encoding',
+  ]);
+  const state = await loadState(path.join(home, 'runs'), response.runId);
+  assert.deepEqual(state.rounds[0].review?.response.strengths, [
+    'Writes the file the task asks for',
+  ]);
 });
 
 void test('collects nits from every round and never sends them back', async () => {
@@ -558,7 +678,7 @@ void test('collects nits from every round and never sends them back', async () =
   );
   for (const round of response.rounds) {
     for (const finding of round.implementation.request.findingsToAddress) {
-      assert.equal(finding.severity, 'blocking');
+      assert.equal(finding.severity, 'important');
     }
   }
   assert.ok(!fake.calls.some(call => call.prompt.includes('first nit')));

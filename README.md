@@ -14,18 +14,20 @@ A run loops through rounds until it ends:
    the repo's static checks, then the test gate when the repo has a test
    command. On a failure the implementation agent gets one retry in the
    same round.
-3. **Review.** A read-only review agent reviews the diff. Blocking findings
-   go back to the implementation agent next round. Nits never go back; they
-   are listed in the result.
+3. **Review.** A read-only review agent reviews the diff and grades each
+   finding `critical`, `important` or `minor`. Critical and important
+   findings go back to the implementation agent next round and block
+   approval until resolved or withdrawn. Minor findings never go back and
+   never block; they are listed in the result's `nits`.
 4. **Decide.** Approve, start the next round, or stop.
 5. **Commit.** On approval factory commits the worktree to the branch
    `factory/<task.id>`.
 
 | Outcome | Meaning |
 | --- | --- |
-| `approved` | Checks passed and no blocking finding is open. The response has `commit`. |
+| `approved` | Checks passed and no critical or important finding is open. The response has `commit`. |
 | `blocked` | The implementation agent reported `blocked`, or the run made no progress. The response has `blockers`. It can be answered and continued (see [Resume](#resume)). |
-| `budget_exceeded` | The run spent `limits.maxBudgetUsd`. |
+| `budget_exceeded` | The run spent `limits.maxBudgetUsd`. `blockers` lists the open critical and important findings. |
 | `error` | Something failed; `error` says what. |
 | `max_rounds` | Only in older runs, from a round cap factory no longer has. |
 
@@ -154,13 +156,17 @@ session's repo (the git root, on the current branch):
   shows the skills as `caller:<name>`.
 - It refuses to start from a factory worktree and names the main checkout.
 - It starts only after you say yes, waits in the background, and reports
-  the outcome, blockers, findings, every nit, branch, worktree, test
-  results, subagent counts and agent sessions.
-- On `blocked` it answers the blockers itself when your request or the
-  repo settles them, else asks you, then continues the run with the answer
-  and says who answered. It answers on its own at most once per run: if
-  the run blocks again after its own answer, it shows you the new blockers
-  and its earlier answer and asks you. A no-progress stop always goes to
+  the outcome, blockers, findings (critical, then important, then
+  minor), the reviewer's strengths and declined-to-judge lines, branch,
+  worktree, test results, subagent counts and agent sessions.
+- On `blocked` it answers the agent's questions in `blockers` itself when
+  your request or the repo settles them, else asks you, then continues the
+  run with the answer and says who answered. It never answers the finding
+  lines in `blockers` (`F3 (important) ...`): the implementation agent
+  handles those next round, and an answer would reach the reviewer as a
+  clarification. It answers on its own at most once per run: if the run
+  blocks again after its own answer, it shows you the new questions and
+  its earlier answer and asks you. A no-progress stop always goes to
   you. A `blocked` run it continues gets no cleanup commands.
 
 `/factory-runs` lists runs; `/factory-runs <runId>` shows one;
@@ -237,8 +243,9 @@ process checks. Errors are MCP tool errors with a plain message.
      (`spawned.json`) is alive with the same start time. `step` is from
      `state.json`, or `starting` before it exists.
   2. `finished`: `response.json` exists; `outcome`, `error` and
-     `blockers` come from it. `resumable` when `state.json` exists and
-     its step is not `done`.
+     `blockers` come from it, with the open critical and important
+     findings added when an older `response.json` lacks them. `resumable`
+     when `state.json` exists and its step is not `done`.
   3. `cancelled` or `stopped`: `state.json` exists, its step is not
      `done`, and no run process is alive. `cancelled` when
      `cancelled.json` is newer than `state.json`, else `stopped`. Both are
@@ -246,7 +253,11 @@ process checks. Errors are MCP tool errors with a plain message.
   4. `failed_to_start`: no `state.json` and no `response.json`. Not
      resumable. `logTail` is the last 20 lines of `log.txt`.
 
-  `openFindings` lists open blocking findings; `nits` is a count.
+  `openFindings` lists open critical and important findings; `nits` is
+  the count of minor findings. `blockers` lists the agent's blockers on a
+  `blocked` run, then one line per open critical or important finding,
+  critical first, as `F1 (important) src/a.ts:12: claim`; it is absent
+  when there is nothing to list.
   `lastTests` is `{round, passed, durationMs}` from the latest check step
   with a `tests` outcome (a round's retry wins over its first check), from
   `response.json` when it exists, else `state.json`. `subagents` is the
@@ -566,8 +577,8 @@ Unknown keys are refused at every level.
 ### How a round flows
 
 - **Prompts.** The first implementation call gets the whole task. Later
-  calls resume the same session with only the round, the open blocking
-  findings (`findingsToAddress`) and the last failed checks
+  calls resume the same session with only the round, the open critical
+  and important findings (`findingsToAddress`) and the last failed checks
   (`failedChecks`), plus `guidance` (the answers, newest last) when the
   run has answers.
 - **Answer.** The implementation agent returns `status` (`complete`,
@@ -579,14 +590,37 @@ Unknown keys are refused at every level.
 - **Review.** The reviewer sees the task, the change set, check outcomes,
   `testsRun`, open findings, dispute notes and, when the run has answers,
   `clarifications`, so a change that follows an answer is not a deviation.
-  A finding has `severity` (`blocking`, `nit`), `category` (`correctness`,
-  `acceptance`, `security`, `tests`, `design`, `style`), file, evidence and
-  an optional fix; factory numbers them `F1`, `F2`, ... The reviewer marks
-  each prior finding `resolved`, `unresolved` or `withdrawn`. A finding is
-  blocking only when the change alters behaviour the task did not ask for
-  or deviates from the task's goal, acceptance criteria or scope, or a
-  claimed test fails; a missing test is blocking only when the task asks
-  for tests, and everything else is a nit.
+  It checks plan alignment (the change matches the task; deviations are
+  justified), code quality (separation of concerns, error handling, type
+  safety, DRY without premature abstraction, edge cases), architecture
+  (design, scalability and performance, security, integration with the
+  surrounding code), testing (tests verify real behaviour, edge cases,
+  integration tests where they matter, all tests pass) and production
+  readiness (migration, backward compatibility, documentation, no obvious
+  bugs). The task is a vision document: for behaviour it is silent on,
+  the reviewer judges by what a reasonable person using the software would
+  expect.
+  A finding has `severity`, `category` (`correctness`, `acceptance`,
+  `security`, `tests`, `design`, `style`), file, evidence and an optional
+  fix; factory numbers them `F1`, `F2`, ... The reviewer marks each prior
+  finding `resolved`, `unresolved` or `withdrawn`. Severities:
+  - `critical` (must fix): bugs, security issues, data loss risks, broken
+    functionality.
+  - `important` (should fix): architecture problems, missing features or
+    acceptance criteria, poor error handling, test gaps. A test the task
+    asked for that is missing or did not run, or a claimed test that
+    fails, is at least important.
+  - `minor` (nice to have): code style, optimisation opportunities,
+    documentation polish.
+
+  Critical and important findings go to the open list and block approval
+  until the reviewer marks them resolved or withdrawn; minor findings go
+  to `nits` and never block. The review also returns `strengths` (what the
+  change does well) and `declinedToJudge` (one line per behaviour set
+  aside as outside the task, with the reason); both are kept in
+  `rounds[].review.response`. Runs stored before these severities load
+  with `blocking` read as `important` and `nit` as `minor`, in
+  `state.json`, `response.json` and `history/` files.
 - **Commit.** The message is the task title, a blank line and
   `factory run <runId>`. factory first checks the worktree still matches
   the diff the checks saw.
@@ -594,9 +628,11 @@ Unknown keys are refused at every level.
 The `PipelineResponse` has `runId`, `outcome`, `branch`, `commit`,
 `worktreePath`, `openFindings`, `nits`, `rounds` (every agent call and
 check step), `totalCostUsd`, `error`, `blockers` and `answers`.
-`blockers` is present only when `outcome` is `blocked`: the last
-implementation call's `blockers`, which is usually empty when the run
-stopped for no progress. `answers` (`{round, text, at, by?}`, newest last)
+`blockers` lists, when `outcome` is `blocked`, the last implementation
+call's `blockers` (usually empty when the run stopped for no progress),
+then one line per open critical or important finding, critical first. It
+is present when `outcome` is `blocked` or a critical or important finding
+is open. `answers` (`{round, text, at, by?}`, newest last)
 is present only when the run has answers.
 
 ## Subagents, caller prompt and skills
