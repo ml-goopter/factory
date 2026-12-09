@@ -332,6 +332,7 @@ server after changing the file.
 
 Each target repo keeps its profile in `.factory.json` at the repo root.
 factory's own profile is the `.factory.json` at its root.
+The profile must be general to the repo: its `setup`, `checks` and test command template cover the whole repo and never name the modules, files or paths of one task; task-specific suites go in the request's `tests.suites`.
 
 ```json
 {
@@ -711,7 +712,7 @@ the worktree is made:
   test spec. Bash runs in the Claude Code sandbox with no unsandboxed
   escape and without asking; edits are accepted (`acceptEdits`). Writes are
   limited to the worktree plus the sandbox's default write set (not yet
-  verified). Anything else that would ask is denied. At most 150 turns.
+  verified). Anything else that would ask is denied. At most 1000 turns.
 - **Network:** not granted to the sandbox; with no permission callback an
   unlisted host is expected to be denied. Managed settings can still allow
   domains. Not yet verified live. Expect `npm install` or network tests to
@@ -725,7 +726,7 @@ the worktree is made:
   - the run's check commands.
 
   Claude Code approves commands it classifies as read-only without asking
-  factory, and `Read` can read outside the worktree. At most 60 turns.
+  factory, and `Read` can read outside the worktree. At most 1000 turns.
 - **Both agents** run with no setting sources (`settingSources: []`) and
   `strictMcpConfig`, so no MCP servers (such as claude.ai connectors) load;
   the only MCP tool is factory's `run_tests`.

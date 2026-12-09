@@ -25,6 +25,8 @@ const ALLOWED_TOOLS = ['Read', 'Glob', 'Grep'];
 
 export const WORKER_AGENT = 'factory-worker';
 
+export const IMPLEMENTATION_MAX_TURNS = 1000;
+
 export const RUN_ENV: Readonly<Record<string, string>> = Object.freeze({
   CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: '1',
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
@@ -76,7 +78,7 @@ export async function runImplementation(
     },
     settingSources: [],
     strictMcpConfig: true,
-    maxTurns: 150,
+    maxTurns: IMPLEMENTATION_MAX_TURNS,
     systemPrompt: {
       type: 'preset',
       preset: 'claude_code',

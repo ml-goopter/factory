@@ -8,6 +8,7 @@ import type {
   TestSpec,
 } from '../src/contracts.js';
 import {
+  IMPLEMENTATION_MAX_TURNS,
   RUN_ENV,
   WORKER_AGENT,
   runImplementation,
@@ -78,6 +79,7 @@ void test('round 1 passes the documented options without resume', async () => {
   const {outputFormat, env, ...options} = queryFn.calls[0].options ?? {};
   assert.ok(outputFormat);
   assert.ok(env);
+  assert.equal(IMPLEMENTATION_MAX_TURNS, 1000);
   const description = options.agents?.[WORKER_AGENT]?.description;
   assert.equal(typeof description, 'string');
   assert.ok(description!.endsWith('It does not run the test suite.'));
@@ -96,7 +98,7 @@ void test('round 1 passes the documented options without resume', async () => {
     },
     settingSources: [],
     strictMcpConfig: true,
-    maxTurns: 150,
+    maxTurns: 1000,
     systemPrompt: {
       type: 'preset',
       preset: 'claude_code',
