@@ -24,13 +24,14 @@ Report:
 - `lastTests` from the status when present: the round, passed or failed, and the duration;
 - `subagents` from the status when present, as the number of factory-worker subagents that finished without an error over the finished implementation calls (a denied, refused or failed Agent call is not counted);
 - the outcome (`approved`, `blocked`, `budget_exceeded`, `error`, or `max_rounds` (older runs)), with `error` when there is one;
-- on `blocked`: every entry of `blockers` in full, and that `/factory-runs resume <runId> <answer>` continues the run with an answer;
+- every entry of `blockers` in full (the agent's blockers on `blocked`, then open critical and important findings), and on `blocked` that `/factory-runs resume <runId> <answer>` continues the run with an answer;
 - `answers` from the result when present: each answer with its round and `by` (`user` or `session`; older answers have none);
 - the number of rounds and the cost (`totalCostUsd`, or `spentUsd` before the run finished);
 - when the run had a test gate, per round from the result: the `tests` outcome of `rounds[].staticCheck.response.outcomes` (and of `rounds[].staticRetry.staticCheck` when there is one) as passed or failed with its duration, or "not run" when the round has none, and the number of agent test runs (`rounds[].agentTestRuns` and `rounds[].staticRetry.agentTestRuns`, 0 when absent);
 - per round from the result, the number of factory-worker subagents that finished without an error (a denied, refused or failed Agent call is not counted): `rounds[].implementation.subagents` plus `rounds[].staticRetry.implementation.subagents`, 0 when absent;
-- open findings, blocking first, each with its file and a one-line summary;
-- every nit in full, each with its file and claim;
+- open findings, critical first, then important, each with its severity, file and a one-line summary;
+- every minor finding (`nits`) in full, after the open findings, each with its file and claim;
+- the reviewer's `strengths` and `declinedToJudge` lines from the last round with a review (`rounds[].review.response`; older runs have neither), in full;
 - on `approved`: the branch and the commit;
 - the worktree path, from the result;
 - for each agent session (`rounds[].implementation.sessionId`, `rounds[].staticRetry.implementation.sessionId`, `rounds[].review.sessionId`): `claude --resume <sessionId>`, run from the worktree.
@@ -45,7 +46,7 @@ Show the run's status (`pipeline_status`) and ask the user to confirm. Only on a
 
 Without an answer: show the run's status (`pipeline_status`) and ask the user to confirm. Only on an explicit yes, call `resume_pipeline` with `{"runId": "<runId>"}`.
 
-With an answer: do not make the plain call above. Show the run's status; the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. Only on an explicit yes, call `resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
+With an answer: do not make the plain call above. Show the run's status; the run must be `finished` with outcome `blocked`; otherwise say so and stop. Show the run's `blockers` and the answer, and ask the user to confirm the answer. The answer is for the agent's questions; the finding lines in `blockers` (`F<n> (critical) ...` or `F<n> (important) ...`) go to the implementation agent next round anyway, and an answer about a finding reaches the reviewer as a clarification. Only on an explicit yes, call `resume_pipeline` with `{"runId": "<runId>", "answer": "<answer>", "answeredBy": "user"}`. The run goes on with the next round in the same worktree and session, and the answer reaches both agents.
 
 Either way it returns `{"runId": "<runId>", "waitCommand": "<waitCommand>"}`.
 

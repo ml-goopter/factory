@@ -34,13 +34,13 @@ after(async () => {
 
 const finding = {
   id: 'F1',
-  severity: 'blocking' as const,
+  severity: 'important' as const,
   category: 'correctness' as const,
   file: 'src/a.ts',
   claim: 'claim',
   evidence: 'evidence',
 };
-const nit = {...finding, id: 'F2', severity: 'nit' as const};
+const nit = {...finding, id: 'F2', severity: 'minor' as const};
 
 function sampleRequest(title = 'Title'): PipelineRequest {
   return {
@@ -173,6 +173,67 @@ void test('finished blocked reports blockers', async () => {
   const approved = await readRunStatus(runsDir, ID_B);
   assert.equal(approved.outcome, 'approved');
   assert.equal('blockers' in approved, false);
+});
+
+void test('blockers include open critical and important findings, critical first', async () => {
+  const runsDir = await tempRunsDir();
+  const critical = {
+    ...finding,
+    id: 'F4',
+    severity: 'critical' as const,
+    line: 7,
+  };
+  const open = [finding, critical];
+  await put(runsDir, ID_A, 'state.json', sampleState(ID_A, 'done'));
+  await put(runsDir, ID_A, 'response.json', {
+    ...sampleResponse(ID_A, 'blocked'),
+    openFindings: open,
+    blockers: ['need X', 'F1 (important) src/a.ts: claim'],
+  });
+  await put(runsDir, ID_B, 'state.json', sampleState(ID_B, 'done'));
+  await put(runsDir, ID_B, 'response.json', {
+    ...sampleResponse(ID_B, 'budget_exceeded'),
+    openFindings: open,
+  });
+  await put(runsDir, ID_C, 'state.json', {
+    ...sampleState(ID_C, 'review'),
+    ledger: {open, nits: [nit], nextId: 5},
+  });
+  const expected = [
+    'F4 (critical) src/a.ts:7: claim',
+    'F1 (important) src/a.ts: claim',
+  ];
+  assert.deepEqual((await readRunStatus(runsDir, ID_A)).blockers, [
+    'need X',
+    ...expected,
+  ]);
+  assert.deepEqual((await readRunStatus(runsDir, ID_B)).blockers, expected);
+  const stopped = await readRunStatus(runsDir, ID_C);
+  assert.equal(stopped.status, 'stopped');
+  assert.deepEqual(stopped.blockers, expected);
+});
+
+void test('legacy blocking and nit findings load as important and minor', async () => {
+  const runsDir = await tempRunsDir();
+  const legacyOpen = {...finding, severity: 'blocking'};
+  const legacyNit = {...nit, severity: 'nit'};
+  await put(runsDir, ID_A, 'state.json', {
+    ...sampleState(ID_A, 'review'),
+    ledger: {open: [legacyOpen], nits: [legacyNit], nextId: 3},
+  });
+  await put(runsDir, ID_B, 'state.json', sampleState(ID_B, 'done'));
+  await put(runsDir, ID_B, 'response.json', {
+    ...sampleResponse(ID_B, 'max_rounds'),
+    openFindings: [legacyOpen],
+    nits: [legacyNit],
+  });
+  const stopped = await readRunStatus(runsDir, ID_A);
+  assert.deepEqual(stopped.openFindings, [finding]);
+  assert.equal(stopped.nits, 1);
+  assert.deepEqual(stopped.blockers, ['F1 (important) src/a.ts: claim']);
+  const finished = await readRunStatus(runsDir, ID_B);
+  assert.deepEqual(finished.openFindings, [finding]);
+  assert.deepEqual(finished.blockers, ['F1 (important) src/a.ts: claim']);
 });
 
 void test('finished budget_exceeded with state at review is resumable', async () => {

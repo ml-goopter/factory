@@ -117,7 +117,12 @@ void test('runs a request file and prints the approved response', async () => {
     if (isReview(call)) {
       return {
         session_id: 'review-sess',
-        structured_output: {findings: [], priorStatus: []},
+        structured_output: {
+          findings: [],
+          priorStatus: [],
+          strengths: [],
+          declinedToJudge: [],
+        },
       } as Partial<SDKResultMessage>;
     }
     await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
@@ -241,7 +246,12 @@ function approving() {
     if (isReview(call)) {
       return {
         session_id: 'review-sess',
-        structured_output: {findings: [], priorStatus: []},
+        structured_output: {
+          findings: [],
+          priorStatus: [],
+          strengths: [],
+          declinedToJudge: [],
+        },
       } as Partial<SDKResultMessage>;
     }
     await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
@@ -614,7 +624,12 @@ function blocking() {
     if (isReview(call)) {
       return {
         session_id: 'review-sess',
-        structured_output: {findings: [], priorStatus: []},
+        structured_output: {
+          findings: [],
+          priorStatus: [],
+          strengths: [],
+          declinedToJudge: [],
+        },
       } as Partial<SDKResultMessage>;
     }
     return {

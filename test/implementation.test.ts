@@ -50,7 +50,7 @@ function request(round = 1): ImplementationRequest {
         : [
             {
               id: 'F1',
-              severity: 'blocking',
+              severity: 'important',
               category: 'tests',
               file: 'src/cli.ts',
               claim: 'No test covers the greeting',

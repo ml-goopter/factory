@@ -46,7 +46,7 @@ after(async () => {
 
 const finding = {
   id: 'F1',
-  severity: 'blocking' as const,
+  severity: 'important' as const,
   category: 'correctness' as const,
   file: 'src/a.ts',
   claim: 'claim',
@@ -76,7 +76,7 @@ function sampleState(runId: string): RunState {
     spentUsd: 1.25,
     ledger: {
       open: [finding],
-      nits: [{...finding, id: 'F2', severity: 'nit'}],
+      nits: [{...finding, id: 'F2', severity: 'minor'}],
       nextId: 3,
     },
   };
@@ -179,7 +179,7 @@ void test('saveResponse writes response.json atomically', async () => {
     commit: 'abc1234',
     worktreePath: '/tmp/work/r1',
     openFindings: [],
-    nits: [{...finding, id: 'F2', severity: 'nit'}],
+    nits: [{...finding, id: 'F2', severity: 'minor'}],
     rounds: [],
     totalCostUsd: 3.5,
   };

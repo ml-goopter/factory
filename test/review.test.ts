@@ -30,7 +30,7 @@ function request(): ReviewRequest {
     priorFindings: [
       {
         id: 'F1',
-        severity: 'blocking',
+        severity: 'important',
         category: 'tests',
         file: 'src/cli.ts',
         claim: 'No test covers the greeting',
@@ -44,7 +44,7 @@ function request(): ReviewRequest {
 const output: ReviewAgentOutput = {
   findings: [
     {
-      severity: 'nit',
+      severity: 'minor',
       category: 'style',
       file: 'src/cli.ts',
       line: 3,
@@ -53,6 +53,8 @@ const output: ReviewAgentOutput = {
     },
   ],
   priorStatus: [{findingId: 'F1', status: 'withdrawn'}],
+  strengths: ['The greeting is printed from the entry point'],
+  declinedToJudge: ['Localised greetings: the task asks for English only'],
 };
 
 function decide(toolName: string, input: Record<string, unknown>) {
@@ -262,22 +264,123 @@ void test('the system prompt covers the reviewer rules', () => {
     'acceptance criteria',
     'cannot edit files',
     'severity',
-    'blocking',
-    'nit',
     'evidence',
     'testsRun',
     'prior finding',
     'dispute',
     'withdraw',
     'git diff --cached HEAD',
-    'alters behaviour the task did not ask for',
-    'deviates from the task',
-    'Everything else is a nit',
-    'a claimed test that fails is a blocking finding',
-    'A missing test is blocking only when the task asks for tests',
     'clarifications',
     'is not a deviation',
+    'Never give feedback on code you did not read',
+    'never call the change good without checking it',
   ]) {
     assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
+  }
+});
+
+void test('the system prompt covers the superpowers checklist', () => {
+  for (const phrase of [
+    'Plan alignment',
+    'justified improvement or a problematic departure',
+    'Code quality',
+    'proper error handling',
+    'type safety',
+    'DRY without premature abstraction',
+    'edge cases',
+    'Architecture',
+    'scalability and performance',
+    'security concerns',
+    'Testing',
+    'rather than mocks',
+    'integration tests',
+    'Production readiness',
+    'migration strategy',
+    'backward compatibility',
+    'documentation',
+    'no obvious bugs',
+    'vision document',
+    'a reasonable person using this software would expect',
+    "the task's silence is not permission",
+    'by their effect on that person',
+    'in the task itself rather than in the change',
+  ]) {
+    assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
+  }
+});
+
+void test('the system prompt defines critical, important and minor', () => {
+  for (const phrase of [
+    'critical (must fix: bugs, security issues, data loss risks, broken functionality)',
+    'important (should fix: architecture problems, missing features',
+    'poor error handling, test gaps)',
+    'minor (nice to have: code style, optimisation opportunities, documentation polish)',
+    'Critical and important findings block approval; minor findings never do',
+    'never mark a nitpick critical or important',
+    'A test the task asked for that is missing or did not run, or a claimed test that fails, is at least important',
+    'Rerun any test from testsRun you rely on',
+  ]) {
+    assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
+  }
+  assert.ok(!/\bblocking\b|\bnit\b/.test(REVIEW_SYSTEM_PROMPT));
+});
+
+void test('the system prompt asks for strengths and declinedToJudge', () => {
+  for (const phrase of [
+    'In strengths, list what the change does well',
+    'In declinedToJudge',
+    'set aside as outside the task, one line each, with the reason',
+    'Nothing you set aside is dropped silently',
+    'an empty list means you set nothing aside',
+  ]) {
+    assert.ok(REVIEW_SYSTEM_PROMPT.includes(phrase), phrase);
+  }
+});
+
+void test('the output schema requires the new severities, strengths and declinedToJudge', async () => {
+  const queryFn = fakeQuery(() => ({structured_output: output}));
+  await runReview(request(), {
+    worktreePath: '/w',
+    model,
+    staticCommands: [],
+    queryFn,
+  });
+  const format = queryFn.calls[0].options?.outputFormat;
+  assert.ok(format);
+  const schema = format.schema as {
+    required: string[];
+    properties: {
+      findings: {items: {properties: {severity: {enum: string[]}}}};
+    };
+  };
+  assert.deepEqual([...schema.required].sort(), [
+    'declinedToJudge',
+    'findings',
+    'priorStatus',
+    'strengths',
+  ]);
+  assert.deepEqual(schema.properties.findings.items.properties.severity.enum, [
+    'critical',
+    'important',
+    'minor',
+  ]);
+});
+
+void test('runReview rejects output with a legacy severity or without strengths', async () => {
+  for (const structured of [
+    {...output, findings: [{...output.findings[0], severity: 'nit'}]},
+    {findings: [], priorStatus: [], declinedToJudge: []},
+    {findings: [], priorStatus: [], strengths: []},
+  ]) {
+    const queryFn = fakeQuery(() => ({structured_output: structured}));
+    await assert.rejects(
+      runReview(request(), {
+        worktreePath: '/w',
+        model,
+        staticCommands: [],
+        queryFn,
+      }),
+      /invalid|expected|Invalid/,
+    );
   }
 });

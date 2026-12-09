@@ -8,6 +8,7 @@ import type {
   Round,
   RunState,
 } from './contracts.js';
+import {findingBlockers} from './decide.js';
 import {readLiveLock, readLiveSpawned} from './run-lock.js';
 import {
   isRunId,
@@ -138,6 +139,17 @@ function withRounds(status: RunStatus, rounds: Round[]): RunStatus {
   return result;
 }
 
+function withBlockers(status: RunStatus, listed?: string[]): RunStatus {
+  const findings = findingBlockers(status.openFindings);
+  const blockers = [
+    ...(listed ?? []).filter(blocker => !findings.includes(blocker)),
+    ...findings,
+  ];
+  return listed !== undefined || blockers.length > 0
+    ? {...status, blockers}
+    : status;
+}
+
 function fromState(
   runId: string,
   status: RunStatusKind,
@@ -145,7 +157,7 @@ function fromState(
   resumable: boolean,
 ): RunStatus {
   return withRounds(
-    {
+    withBlockers({
       runId,
       status,
       step: state?.step,
@@ -155,7 +167,7 @@ function fromState(
       openFindings: state?.ledger.open ?? [],
       nits: state?.ledger.nits.length ?? 0,
       resumable,
-    },
+    }),
     state?.rounds ?? [],
   );
 }
@@ -197,8 +209,10 @@ export async function readRunStatus(
       nits: response.nits.length,
       resumable: state !== undefined && state.step !== 'done',
     };
-    if (response.blockers !== undefined) finished.blockers = response.blockers;
-    return withRounds(finished, response.rounds);
+    return withRounds(
+      withBlockers(finished, response.blockers),
+      response.rounds,
+    );
   }
   if (state && state.step !== 'done') {
     const stateTime = await mtimeMs(path.join(dir, 'state.json'));

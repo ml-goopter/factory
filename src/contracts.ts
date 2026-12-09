@@ -91,23 +91,50 @@ export const TaskSchema = z
   .strict();
 export type Task = z.infer<typeof TaskSchema>;
 
+export const SeveritySchema = z.enum(['critical', 'important', 'minor']);
+export type Severity = z.infer<typeof SeveritySchema>;
+
+const LEGACY_SEVERITIES: Record<string, Severity> = {
+  blocking: 'important',
+  nit: 'minor',
+};
+
+function currentSeverity(value: unknown): unknown {
+  return typeof value === 'string' && Object.hasOwn(LEGACY_SEVERITIES, value)
+    ? LEGACY_SEVERITIES[value]
+    : value;
+}
+
+export function blocksApproval(finding: {severity: Severity}): boolean {
+  return finding.severity !== 'minor';
+}
+
+const findingFields = {
+  category: z.enum([
+    'correctness',
+    'acceptance',
+    'security',
+    'tests',
+    'design',
+    'style',
+  ]),
+  file: z.string(),
+  line: z.number().optional(),
+  claim: z.string(),
+  evidence: z.string(),
+  suggestedFix: z.string().optional(),
+};
+
+export const NewFindingSchema = z
+  .object({severity: SeveritySchema, ...findingFields})
+  .strict();
+export type NewFinding = z.infer<typeof NewFindingSchema>;
+
 export const FindingSchema = z
   .object({
     id: z.string(),
-    severity: z.enum(['blocking', 'nit']),
-    category: z.enum([
-      'correctness',
-      'acceptance',
-      'security',
-      'tests',
-      'design',
-      'style',
-    ]),
-    file: z.string(),
-    line: z.number().optional(),
-    claim: z.string(),
-    evidence: z.string(),
-    suggestedFix: z.string().optional(),
+    severity: z.preprocess(currentSeverity, SeveritySchema),
+    ...findingFields,
   })
   .strict();
 export type Finding = z.infer<typeof FindingSchema>;
@@ -267,14 +294,18 @@ export const ReviewResponseSchema = z
   .object({
     findings: z.array(FindingSchema),
     priorStatus: PriorStatusSchema,
+    strengths: z.array(z.string()).optional(),
+    declinedToJudge: z.array(z.string()).optional(),
   })
   .strict();
 export type ReviewResponse = z.infer<typeof ReviewResponseSchema>;
 
 export const ReviewAgentOutputSchema = z
   .object({
-    findings: z.array(FindingSchema.omit({id: true})),
+    findings: z.array(NewFindingSchema),
     priorStatus: PriorStatusSchema,
+    strengths: z.array(z.string()),
+    declinedToJudge: z.array(z.string()),
   })
   .strict();
 export type ReviewAgentOutput = z.infer<typeof ReviewAgentOutputSchema>;

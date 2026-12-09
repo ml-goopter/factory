@@ -13,11 +13,17 @@ import {after, test} from 'node:test';
 
 import type {SDKResultMessage} from '@anthropic-ai/claude-agent-sdk';
 
+import {PipelineResponseSchema} from '../src/contracts.js';
 import type {PipelineRequest} from '../src/contracts.js';
 import {git} from '../src/git.js';
 import {resumeRun, runPipeline} from '../src/orchestrator.js';
 import {REVIEW_SYSTEM_PROMPT} from '../src/prompts.js';
-import {loadResponse, loadState, saveState} from '../src/run-store.js';
+import {
+  archiveResponse,
+  loadResponse,
+  loadState,
+  saveState,
+} from '../src/run-store.js';
 import {fakeQuery} from './helpers/fake-query.js';
 import type {QueryCall} from './helpers/fake-query.js';
 import {makeTempRepo} from './helpers/temp-repo.js';
@@ -79,7 +85,12 @@ const implemented = {
 
 const approved = {
   session_id: 'review-sess',
-  structured_output: {findings: [], priorStatus: []},
+  structured_output: {
+    findings: [],
+    priorStatus: [],
+    strengths: [],
+    declinedToJudge: [],
+  },
 } as Partial<SDKResultMessage>;
 
 function workingFake() {
@@ -273,7 +284,7 @@ void test('resuming at static_check reruns the implementation in its session', a
 void test('resuming at decide with an open finding starts the next round', async () => {
   const {repo, home} = await setup();
   const blockingFinding = {
-    severity: 'blocking',
+    severity: 'important',
     category: 'correctness',
     file: 'hello.txt',
     claim: 'Greeting is wrong',
@@ -284,7 +295,12 @@ void test('resuming at decide with an open finding starts the next round', async
     if (isReview(call)) {
       return {
         session_id: 'review-sess',
-        structured_output: {findings: [blockingFinding], priorStatus: []},
+        structured_output: {
+          findings: [blockingFinding],
+          priorStatus: [],
+          strengths: [],
+          declinedToJudge: [],
+        },
       } as Partial<SDKResultMessage>;
     }
     implementations += 1;
@@ -310,6 +326,8 @@ void test('resuming at decide with an open finding starts the next round', async
         structured_output: {
           findings: [],
           priorStatus: [{findingId: 'F1', status: 'resolved'}],
+          strengths: [],
+          declinedToJudge: [],
         },
       } as Partial<SDKResultMessage>;
     }
@@ -327,6 +345,152 @@ void test('resuming at decide with an open finding starts the next round', async
     ['F1'],
   );
   assert.equal(resolving.calls.length, 2);
+});
+
+const LEGACY_SEVERITY: Record<string, string> = {
+  important: 'blocking',
+  minor: 'nit',
+};
+
+function asLegacy(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(asLegacy);
+  if (typeof value !== 'object' || value === null) return value;
+  const entries = Object.entries(value)
+    .filter(([key]) => key !== 'strengths' && key !== 'declinedToJudge')
+    .map(([key, item]) => [
+      key,
+      key === 'severity' && typeof item === 'string'
+        ? (LEGACY_SEVERITY[item] ?? item)
+        : asLegacy(item),
+    ]);
+  return Object.fromEntries(entries);
+}
+
+async function rewriteAsLegacy(file: string): Promise<string> {
+  const text = JSON.stringify(
+    asLegacy(JSON.parse(await readFile(file, 'utf8'))),
+    null,
+    2,
+  );
+  await writeFile(file, text);
+  return text;
+}
+
+void test('resumes a run stored with blocking and nit severities', async () => {
+  const {repo, home} = await setup();
+  const finding = {
+    category: 'correctness',
+    file: 'hello.txt',
+    claim: 'Greeting is wrong',
+    evidence: 'hello.txt says hello',
+  };
+  let implementations = 0;
+  const crashing = fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {
+          findings: [
+            {...finding, severity: 'important'},
+            {...finding, severity: 'minor', claim: 'Missing newline'},
+          ],
+          priorStatus: [],
+          strengths: ['Small change'],
+          declinedToJudge: [],
+        },
+      } as Partial<SDKResultMessage>;
+    }
+    implementations += 1;
+    if (implementations === 2) throw new Error('network down');
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hello\n');
+    return implemented;
+  });
+  const failed = await runPipeline(request(repo), {
+    queryFn: crashing,
+    factoryHome: home,
+  });
+  assert.equal(failed.outcome, 'error');
+  const runsDir = path.join(home, 'runs');
+  const dir = path.join(runsDir, failed.runId);
+  const state = await loadState(runsDir, failed.runId);
+  state.round = 1;
+  state.step = 'decide';
+  await saveState(runsDir, state);
+  const stateText = await rewriteAsLegacy(path.join(dir, 'state.json'));
+  const responseText = await rewriteAsLegacy(path.join(dir, 'response.json'));
+  for (const text of [stateText, responseText]) {
+    assert.match(text, /"severity": "blocking"/);
+    assert.match(text, /"severity": "nit"/);
+    assert.doesNotMatch(text, /"severity": "(important|minor)"/);
+  }
+  assert.doesNotMatch(stateText, /strengths/);
+  const legacyResponse = await loadResponse(runsDir, failed.runId);
+  assert.deepEqual(
+    legacyResponse.openFindings.map(f => [f.id, f.severity]),
+    [['F1', 'important']],
+  );
+  assert.deepEqual(
+    legacyResponse.nits.map(f => [f.id, f.severity]),
+    [['F2', 'minor']],
+  );
+  const legacyState = await loadState(runsDir, failed.runId);
+  assert.deepEqual(
+    legacyState.ledger.open.map(f => f.severity),
+    ['important'],
+  );
+  assert.deepEqual(
+    legacyState.ledger.nits.map(f => f.severity),
+    ['minor'],
+  );
+  assert.deepEqual(
+    legacyState.rounds[0].review?.response.findings.map(f => f.severity),
+    ['important', 'minor'],
+  );
+  assert.equal(legacyState.rounds[0].review?.response.strengths, undefined);
+  const history = await archiveResponse(runsDir, failed.runId);
+  assert.ok(history);
+  const archived = await readFile(history, 'utf8');
+  assert.equal(archived, responseText);
+  const parsed = PipelineResponseSchema.parse(JSON.parse(archived));
+  assert.deepEqual(
+    parsed.rounds[0].review?.response.findings.map(f => f.severity),
+    ['important', 'minor'],
+  );
+  assert.deepEqual(
+    parsed.openFindings.map(f => f.severity),
+    ['important'],
+  );
+  const resolving = fakeQuery(async call => {
+    if (isReview(call)) {
+      return {
+        session_id: 'review-sess',
+        structured_output: {
+          findings: [],
+          priorStatus: [{findingId: 'F1', status: 'resolved'}],
+          strengths: [],
+          declinedToJudge: [],
+        },
+      } as Partial<SDKResultMessage>;
+    }
+    await writeFile(path.join(call.options!.cwd!, 'hello.txt'), 'hi\n');
+    return implemented;
+  });
+  const response = await resumeRun(failed.runId, {
+    queryFn: resolving,
+    factoryHome: home,
+  });
+  assert.equal(response.outcome, 'approved');
+  assert.deepEqual(
+    response.rounds[1].implementation.request.findingsToAddress.map(f => [
+      f.id,
+      f.severity,
+    ]),
+    [['F1', 'important']],
+  );
+  assert.deepEqual(
+    response.nits.map(f => f.severity),
+    ['minor'],
+  );
 });
 
 void test('resume refuses a run whose repo.path is a factory worktree', async () => {

@@ -18,7 +18,7 @@ import type {
   Task,
   TestSpec,
 } from './contracts.js';
-import {applyReview, decide} from './decide.js';
+import {applyReview, decide, findingBlockers} from './decide.js';
 import {collectChangeSet, commitAll, git} from './git.js';
 import {runImplementation} from './implementation.js';
 import {runReview} from './review.js';
@@ -362,7 +362,7 @@ export async function decideStep(
   const decision = decide({
     implementationStatus: latestImplementation(round).response.status,
     staticPassed: latestStaticCheck(round).passed,
-    openBlocking: state.ledger.open.length,
+    openFindings: state.ledger.open,
     spentUsd: state.spentUsd,
     maxBudgetUsd: state.request.limits.maxBudgetUsd,
     noProgress: madeNoProgress(state, round),
@@ -398,11 +398,15 @@ export function buildResponse(
   if (state.answers !== undefined && state.answers.length > 0) {
     response.answers = state.answers;
   }
-  if (ending.outcome === 'blocked') {
-    const last = state.rounds.at(-1);
-    response.blockers = last
+  const last = state.rounds.at(-1);
+  const blockers = [
+    ...(ending.outcome === 'blocked' && last
       ? latestImplementation(last).response.blockers
-      : [];
+      : []),
+    ...findingBlockers(state.ledger.open),
+  ];
+  if (ending.outcome === 'blocked' || blockers.length > 0) {
+    response.blockers = blockers;
   }
   if (
     (ending.outcome === 'error' || ending.error !== undefined) &&

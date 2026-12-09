@@ -126,6 +126,31 @@ void test('the skills name tools without a client prefix', async () => {
   }
 });
 
+void test('the skills report the new severities, strengths and declinedToJudge', async () => {
+  for (const name of ['factory-implement', 'factory-runs']) {
+    const body = await fileBody(name);
+    assert.doesNotMatch(body, /\bblocking\b|\bnit\b/, name);
+    assert.match(body, /open findings, critical first, then important/, name);
+    assert.match(body, /every minor finding \(`nits`\) in full/, name);
+    assert.match(body, /`strengths` and `declinedToJudge`/, name);
+  }
+});
+
+void test('the session answers only the agent questions in blockers, never the finding lines', async () => {
+  const implement = await fileBody('factory-implement');
+  assert.match(
+    implement,
+    /read the agent's questions: the entries of `blockers` that are not finding lines/,
+  );
+  assert.match(
+    implement,
+    /Never answer, dispute or excuse a finding in your answer/,
+  );
+  assert.match(implement, /Open findings do not stop you from answering/);
+  const runs = await fileBody('factory-runs');
+  assert.match(runs, /The answer is for the agent's questions/);
+});
+
 void test('stripFrontmatter drops only the leading block', () => {
   assert.equal(
     stripFrontmatter('---\nname: x\n---\n\n# x\n---\nbody\n'),

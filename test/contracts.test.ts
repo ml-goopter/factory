@@ -30,7 +30,7 @@ const validRequest = {
 
 const validFinding = {
   id: 'F1',
-  severity: 'blocking',
+  severity: 'important',
   category: 'correctness',
   file: 'src/a.ts',
   claim: 'claim',
@@ -142,6 +142,104 @@ void test('finding accepts a valid finding', () => {
 void test('finding rejects an unknown severity', () => {
   const result = FindingSchema.safeParse({...validFinding, severity: 'major'});
   assert.equal(result.success, false);
+});
+
+void test('finding accepts critical, important and minor', () => {
+  for (const severity of ['critical', 'important', 'minor']) {
+    assert.equal(
+      FindingSchema.parse({...validFinding, severity}).severity,
+      severity,
+    );
+  }
+});
+
+void test('a stored finding reads blocking as important and nit as minor', () => {
+  assert.equal(
+    FindingSchema.parse({...validFinding, severity: 'blocking'}).severity,
+    'important',
+  );
+  assert.equal(
+    FindingSchema.parse({...validFinding, severity: 'nit'}).severity,
+    'minor',
+  );
+});
+
+void test('a legacy state.json and response.json map old severities everywhere', () => {
+  const blocking = {...validFinding, severity: 'blocking'};
+  const nit = {...validFinding, id: 'F2', severity: 'nit'};
+  const state = RunStateSchema.parse({
+    ...validState,
+    ledger: {open: [blocking], nits: [nit], nextId: 3},
+  });
+  assert.equal(state.ledger.open[0].severity, 'important');
+  assert.equal(state.ledger.nits[0].severity, 'minor');
+  const response = PipelineResponseSchema.parse({
+    runId: 'r',
+    outcome: 'max_rounds',
+    branch: 'factory/t1',
+    worktreePath: '/w',
+    openFindings: [blocking],
+    nits: [nit],
+    rounds: [],
+    totalCostUsd: 0,
+  });
+  assert.equal(response.openFindings[0].severity, 'important');
+  assert.equal(response.nits[0].severity, 'minor');
+});
+
+void test('review agent output takes only the new severities and requires strengths and declinedToJudge', () => {
+  const {id, ...fields} = validFinding;
+  assert.equal(id, 'F1');
+  const output = {
+    findings: [{...fields, severity: 'critical'}],
+    priorStatus: [],
+    strengths: ['clear'],
+    declinedToJudge: ['perf: out of scope'],
+  };
+  assert.ok(ReviewAgentOutputSchema.safeParse(output).success);
+  for (const severity of ['blocking', 'nit']) {
+    assert.ok(
+      !ReviewAgentOutputSchema.safeParse({
+        ...output,
+        findings: [{...fields, severity}],
+      }).success,
+      severity,
+    );
+  }
+  for (const key of ['strengths', 'declinedToJudge'] as const) {
+    const rest: Record<string, unknown> = {...output};
+    delete rest[key];
+    assert.ok(!ReviewAgentOutputSchema.safeParse(rest).success, key);
+  }
+  const schema = z.toJSONSchema(ReviewAgentOutputSchema, {
+    target: 'draft-7',
+  }) as unknown as {
+    required: string[];
+    properties: {
+      findings: {items: {properties: {severity: {enum: string[]}}}};
+      strengths: {type: string; items: {type: string}};
+      declinedToJudge: {type: string; items: {type: string}};
+    };
+  };
+  assert.deepEqual([...schema.required].sort(), [
+    'declinedToJudge',
+    'findings',
+    'priorStatus',
+    'strengths',
+  ]);
+  assert.deepEqual(schema.properties.findings.items.properties.severity.enum, [
+    'critical',
+    'important',
+    'minor',
+  ]);
+  assert.deepEqual(schema.properties.strengths, {
+    type: 'array',
+    items: {type: 'string'},
+  });
+  assert.deepEqual(schema.properties.declinedToJudge, {
+    type: 'array',
+    items: {type: 'string'},
+  });
 });
 
 void test('implementation response JSON schema requires all fields', () => {
@@ -346,4 +444,62 @@ void test('round implementation call accepts an optional subagents count', () =>
     RoundSchema.safeParse(roundWith({subagents: -1})).success,
     false,
   );
+});
+
+function legacyReviewedRound(response: Record<string, unknown>) {
+  const blocking = {...validFinding, severity: 'blocking'};
+  const nit = {...validFinding, id: 'F2', severity: 'nit'};
+  const round = roundWith({});
+  return {
+    ...round,
+    implementation: {
+      ...round.implementation,
+      request: {...round.implementation.request, findingsToAddress: [blocking]},
+    },
+    review: {
+      request: {
+        task: validRequest.task,
+        round: 1,
+        changes: validChangeSet,
+        staticChecks: [],
+        testsRun: [],
+        priorFindings: [blocking],
+        disputes: [],
+      },
+      response: {findings: [blocking, nit], priorStatus: [], ...response},
+      sessionId: 's2',
+      costUsd: 0,
+    },
+  };
+}
+
+void test('a stored round maps legacy severities and loads without strengths', () => {
+  const round = RoundSchema.parse(legacyReviewedRound({}));
+  assert.deepEqual(
+    round.implementation.request.findingsToAddress.map(f => f.severity),
+    ['important'],
+  );
+  assert.deepEqual(
+    round.review?.request.priorFindings.map(f => f.severity),
+    ['important'],
+  );
+  assert.deepEqual(
+    round.review?.response.findings.map(f => f.severity),
+    ['important', 'minor'],
+  );
+  assert.equal(round.review?.response.strengths, undefined);
+  assert.equal(round.review?.response.declinedToJudge, undefined);
+});
+
+void test('a round review response keeps strengths and declinedToJudge', () => {
+  const round = RoundSchema.parse(
+    legacyReviewedRound({
+      strengths: ['clear'],
+      declinedToJudge: ['perf: out of scope'],
+    }),
+  );
+  assert.deepEqual(round.review?.response.strengths, ['clear']);
+  assert.deepEqual(round.review?.response.declinedToJudge, [
+    'perf: out of scope',
+  ]);
 });

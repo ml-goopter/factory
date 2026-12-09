@@ -1,3 +1,4 @@
+import {blocksApproval} from './contracts.js';
 import type {
   Finding,
   FindingLedger,
@@ -5,6 +6,7 @@ import type {
   PipelineOutcome,
   ReviewAgentOutput,
   ReviewResponse,
+  Severity,
 } from './contracts.js';
 
 export function emptyLedger(): FindingLedger {
@@ -33,13 +35,39 @@ export function applyReview(
   }));
   const open = [
     ...ledger.open.filter(f => !closed.has(f.id)),
-    ...findings.filter(f => f.severity === 'blocking'),
+    ...findings.filter(blocksApproval),
   ];
-  const nits = [...ledger.nits, ...findings.filter(f => f.severity === 'nit')];
+  const nits = [...ledger.nits, ...findings.filter(f => !blocksApproval(f))];
   return {
     ledger: {open, nits, nextId},
-    response: {findings, priorStatus: output.priorStatus},
+    response: {
+      findings,
+      priorStatus: output.priorStatus,
+      strengths: output.strengths,
+      declinedToJudge: output.declinedToJudge,
+    },
   };
+}
+
+const SEVERITY_ORDER: Severity[] = ['critical', 'important', 'minor'];
+
+export function bySeverity<T extends {severity: Severity}>(findings: T[]): T[] {
+  return SEVERITY_ORDER.flatMap(severity =>
+    findings.filter(finding => finding.severity === severity),
+  );
+}
+
+function location(finding: Finding): string {
+  return finding.line === undefined
+    ? finding.file
+    : `${finding.file}:${finding.line}`;
+}
+
+export function findingBlockers(open: Finding[]): string[] {
+  return bySeverity(open.filter(blocksApproval)).map(
+    finding =>
+      `${finding.id} (${finding.severity}) ${location(finding)}: ${finding.claim}`,
+  );
 }
 
 export type Decision =
@@ -57,7 +85,7 @@ export const NO_PROGRESS =
 export function decide(input: {
   implementationStatus: ImplementationResponse['status'];
   staticPassed: boolean;
-  openBlocking: number;
+  openFindings: Pick<Finding, 'severity'>[];
   spentUsd: number;
   maxBudgetUsd?: number;
   noProgress?: boolean;
@@ -65,7 +93,7 @@ export function decide(input: {
   if (input.implementationStatus === 'blocked') {
     return {kind: 'stop', outcome: 'blocked'};
   }
-  if (input.staticPassed && input.openBlocking === 0) {
+  if (input.staticPassed && !input.openFindings.some(blocksApproval)) {
     return {kind: 'approve'};
   }
   if (!input.staticPassed && input.noProgress) {
